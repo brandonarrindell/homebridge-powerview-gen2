@@ -1,0 +1,317 @@
+namespace powerview
+
+priv fn problem(j: J, message: str) -> J needs { Node } {
+    j.global().g(c"Error").make([j.s(message)])
+}
+priv fn timeout(j: J) -> J needs { Node } {
+    let err = problem(j,"Hub deadline exceeded")
+    err.set_s(c"code","ETIMEDOUT")
+    err
+}
+priv fn reject(j: J, err: J) -> J needs { Node } { j.global().g(c"Promise").invoke(c"reject",[err]) }
+priv fn resolved(j: J) -> J needs { Node } { j.global().g(c"Promise").invoke(c"resolve",[]) }
+priv fn make_hub(j: J, host: str) -> J needs { Node } {
+    let hub = j.obj()
+    let base = j.global().g(c"URL").make([j.s("http://$host/api/")])
+    if !base.has() || base.flag(c"username") || base.flag(c"password") || base.g(c"pathname").text() != "/api/" || base.flag(c"search") || base.flag(c"hash") {
+        j.clear_error()
+        return j.raise(problem(j,"PowerView host must be a hostname with optional port"))
+    }
+    hub.put(c"base",base)
+    hub.put(c"endpoint",j.builtin("node:url").invoke(c"urlToHttpOptions",[base]))
+    hub.put(c"http",j.builtin("node:http"))
+    let options = j.obj()
+    options.set_b(c"keepAlive",true)
+    options.set_n(c"maxSockets",1)
+    options.set_n(c"maxFreeSockets",1)
+    options.set_n(c"timeout",4000)
+    hub.put(c"agent",hub.g(c"http").g(c"Agent").make([options]))
+    hub.put(c"jobs",j.arr())
+    hub.set_n(c"radioGapMs",Timings {}.radio_gap)
+    hub.bind_method(c"run","hub_run")
+    hub.bind_method(c"request","hub_request")
+    hub.bind_method(c"shades","hub_shades")
+    hub.bind_method(c"activate","hub_activate")
+    hub.bind_method(c"close","hub_close")
+    hub
+}
+
+// Serialize all traffic. Waiting counts against the deadline and writes take
+// priority over queued reads. An expired operation never starts.
+priv fn enqueue(hub: J, op: J, deadline: J, command: bool) -> J needs { Node } {
+    if hub.flag(c"closed") { return reject(hub,problem(hub,"PowerView is shutting down")) }
+    let job = hub.promise()
+    job.put(c"hub",hub)
+    job.put(c"deadline",deadline)
+    job.put(c"op",op)
+    job.set_b(c"command",command)
+    let remaining = deadline.long() - hub.now()
+    if remaining <= 0 { return reject(hub,timeout(hub)) }
+    // Starting the head job synchronously needs no waiting timer. Its
+    // HTTP requests still enforce the original absolute deadline.
+    if hub.flag(c"active") { job.put(c"timer",job.later("expire",remaining.to_i32())) }
+    hub.g(c"jobs").send(c"push",[job])
+    if command { postpone_radio(hub) }
+    pump(hub)
+    job.g(c"promise")
+}
+
+// A position check can hold the queue for several seconds when a motor is slow.
+// The hub accepts a command meanwhile. Drop the read and run it again after
+// the command, under its original deadline and without counting a failure.
+// A fresh job makes any late callback from the dropped request harmless.
+priv fn postpone_radio(hub: J) needs { Node } {
+    let r = hub.g(c"exchange")
+    if !r.has() || !r.flag(c"radio") || !hub.flag(c"active") { return }
+    let old = hub.g(c"active")
+    if old.flag(c"command") { return }
+    hub.put(c"active",hub.none())
+    end_http(r,problem(hub,"Position check postponed"),false)
+    let job = hub.obj()
+    job.put(c"hub",hub)
+    for key in [c"deadline",c"op",c"resolve",c"reject"] { job.put(key,old.g(key)) }
+    job.set_b(c"command",false)
+    let remaining = std.num.max(0,job.g(c"deadline").long() - hub.now())
+    job.put(c"timer",job.later("expire",remaining.to_i32()))
+    hub.g(c"jobs").send(c"unshift",[job])
+}
+
+priv fn pump(hub: J) needs { Node } {
+    let jobs = hub.g(c"jobs")
+    if hub.flag(c"active") || hub.flag(c"closed") { return }
+    while jobs.len() > 0 {
+        let index: u64 = 0
+        for i in 0..jobs.len() {
+            if jobs.at(i).flag(c"command") {
+                index = i
+                break
+            }
+        }
+        let job = jobs.invoke(c"splice",[hub.key(index),hub.n(1)]).at(0)
+        job.g(c"timer").cancel()
+        let deadline = job.g(c"deadline")
+        if hub.now() >= deadline.long() {
+            job.send(c"reject",[timeout(hub)])
+            continue
+        }
+        hub.put(c"active",job)
+        let promise = job.g(c"op").apply(hub,[deadline])
+        if promise.h == 0 {
+            hub.clear_error()
+            hub.put(c"active",hub.none())
+            job.send(c"reject",[problem(hub,"Hub operation failed")])
+            continue
+        }
+        hub.global().g(c"Promise").invoke(c"resolve",[promise]).send(c"then",[job.cb("finish"),job.cb("fail")])
+        return
+    }
+}
+
+priv fn finish_job(job: J, result: J, ok: bool) needs { Node } {
+    let hub = job.g(c"hub")
+    if !hub.g(c"active").same(job) { return }
+    hub.put(c"active",hub.none())
+    if ok { job.send(c"resolve",[result]) } else { job.send(c"reject",[result]) }
+    // Let a finished command supersede queued checks of the motors it moved
+    // before the next job starts. Its callbacks run ahead of this one.
+    if job.flag(c"command") {
+        hub.global().g(c"Promise").invoke(c"resolve",[]).send(c"then",[hub.cb("pump")])
+    } else { pump(hub) }
+}
+
+priv fn expire(job: J) needs { Node } {
+    let jobs = job.g(c"hub").g(c"jobs")
+    let index = jobs.invoke(c"indexOf",[job]).num()
+    if index < 0 { return }
+    let _ = jobs.invoke(c"splice",[job.n(index),job.n(1)])
+    job.send(c"reject",[timeout(job)])
+}
+
+priv fn close_hub(hub: J) needs { Node } {
+    hub.set_b(c"closed",true)
+    let err = problem(hub,"PowerView is shutting down")
+    for job in hub.g(c"jobs").invoke(c"splice",[hub.n(0)]).list() {
+        job.g(c"timer").cancel()
+        job.send(c"reject",[err])
+    }
+    if hub.flag(c"active") {
+        hub.g(c"active").send(c"reject",[err])
+        hub.put(c"active",hub.none())
+    }
+    if hub.flag(c"exchange") { end_http(hub.g(c"exchange"),err,false) }
+    hub.g(c"agent").send(c"destroy",[])
+}
+
+// A private one-socket pool reuses the connection across catalog reads and
+// the immediately following activation. No redirects or retries on motion.
+// A rapid sequence of slider changes can also share a connection. Discard
+// aged connections before a new transaction. Radio requests stay separate.
+priv fn http(hub: J, action: str, path: str, deadline: J, body: str) -> J needs { Node } {
+    if hub.flag(c"closed") { return reject(hub,problem(hub,"PowerView is shutting down")) }
+    let now = hub.now()
+    // The hub retries a slow motor itself and can answer after six seconds.
+    let limit = if action == "refresh" { Timings {}.radio } else { Timings {}.request }
+    let until = std.num.min(now + limit.to_i64(),deadline.long())
+    if until <= now { return reject(hub,timeout(hub)) }
+    let r = hub.promise()
+    r.put(c"hub",hub)
+    r.set_time(c"until",until)
+    r.put(c"chunks",hub.arr())
+    r.set_n(c"size",0)
+    let opts = hub.obj()
+    let catalog = action == "scenes" || action == "members"
+    r.set_b(c"catalog",catalog)
+    r.set_b(c"radio",action == "refresh")
+    if catalog || action == "shades" || action == "activate" || action == "move" {
+        let idle = now - hub.g(c"lastResponse").long()
+        if idle < 0 || idle >= 1000 { hub.g(c"agent").send(c"destroy",[]) }
+        opts.put(c"agent",hub.g(c"agent"))
+        r.set_b(c"pooled",true)
+    } else { opts.set_b(c"agent",false) }
+    opts.set_s(c"method",if body.is_empty() { "GET" } else { "PUT" })
+    if !body.is_empty() {
+        let headers = hub.obj()
+        headers.set_s(c"Content-Type","application/json")
+        headers.set_id(c"Content-Length",body.len())
+        opts.put(c"headers",headers)
+    }
+    // The endpoint is validated once at construction. A request path can
+    // never replace its protocol, hostname or port.
+    let endpoint = hub.g(c"endpoint")
+    opts.put(c"hostname",endpoint.g(c"hostname"))
+    opts.put(c"port",endpoint.g(c"port"))
+    opts.set_s(c"path","/api/$path")
+    let req = hub.g(c"http").invoke(c"request",[opts,r.cb("response")])
+    if req.h == 0 {
+        hub.clear_error()
+        return reject(hub,problem(hub,"Cannot start hub request"))
+    }
+    hub.put(c"exchange",r)
+    r.put(c"request",req)
+    r.put(c"timer",r.later("http_timeout",(until-now).to_i32()))
+    req.send(c"on",[hub.s("error"),r.cb("http_error")])
+    req.send(c"end",[if body.is_empty() { hub.none() } else { hub.s(body) }])
+    r.g(c"promise")
+}
+
+priv fn end_http(r: J, data: J, ok: bool) needs { Node } {
+    if r.flag(c"done") { return }
+    r.set_b(c"done",true)
+    r.g(c"timer").cancel()
+    r.g(c"hub").put(c"exchange",r.none())
+    if ok && r.flag(c"pooled") { r.g(c"hub").set_time(c"lastResponse",r.now()) }
+    if ok { r.send(c"resolve",[data]) } else {
+        r.g(c"request").send(c"destroy",[])
+        r.send(c"reject",[data])
+    }
+    r.put(c"request",r.none())
+    r.put(c"chunks",r.none())
+}
+
+priv fn receive(r: J, response: J) needs { Node } {
+    response.send(c"on",[r.s("error"),r.cb("http_error")])
+    if response.int(c"statusCode") != 200 {
+        end_http(r,problem(r,"PowerView HTTP failure"),false)
+        return
+    }
+    response.send(c"on",[r.s("data"),r.cb("chunk")])
+    response.send(c"once",[r.s("end"),r.cb("http_end")])
+}
+
+priv fn chunk(r: J, data: J) needs { Node } {
+    if r.flag(c"done") { return }
+    let size = r.id(c"size") + data.len()
+    if size > 1048576 {
+        end_http(r,problem(r,"Oversized hub response"),false)
+        return
+    }
+    r.set_id(c"size",size)
+    r.g(c"chunks").send(c"push",[data])
+}
+
+priv fn http_end(r: J) needs { Node } {
+    if r.flag(c"done") { return }
+    if r.now() >= r.g(c"until").long() {
+        end_http(r,timeout(r),false)
+        return
+    }
+    let chunks = r.g(c"chunks")
+    let bytes = if chunks.len() == 1 { chunks.at(0) } else { r.global().g(c"Buffer").invoke(c"concat",[chunks]) }
+    let parsed = r.parse_value(bytes.invoke(c"toString",[]))
+    if !parsed.has() || parsed.flag(c"error") || parsed.flag(c"timedOut") {
+        end_http(r,problem(r,"Hub rejected request or sent invalid JSON"),false)
+    } else if r.flag(c"catalog") {
+        let snapshot = r.obj()
+        snapshot.put(c"bytes",bytes)
+        snapshot.put(c"data",parsed)
+        end_http(r,snapshot,true)
+    } else { end_http(r,parsed,true) }
+}
+
+priv fn exchange(hub: J, action: str, id: u64, axes: Vec<Axis>, deadline: J) -> J needs { Node } {
+    let .Some(req) = request(Operation { action: action.clone(), id, axes: axes.clone() }) else {
+        return reject(hub,problem(hub,"Invalid PowerView command"))
+    }
+    if req.body is .Some(payload) { return http(hub,action,req.path,deadline,std.json.encode(payload)) }
+    http(hub,action,req.path,deadline,"")
+}
+
+priv fn fetch_shades(hub: J, deadline: J) -> J needs { Node } {
+    exchange(hub,"shades",0,[],deadline).invoke(c"then",[hub.cb("check_inventory")])
+}
+
+priv fn check_inventory(hub: J, response: J) -> J needs { Node } {
+    let rows = response.g(c"shadeData")
+    let ids = std.json.decode<Vec<u64>>(response.g(c"shadeIds").json()) catch { std.json.Bad { .. } => {
+        return hub.raise(problem(hub,"Invalid inventory"))
+    } }
+    if ids.is_empty() || !hub.global().g(c"Array").invoke(c"isArray",[rows]).yes() || ids.len() != rows.len() {
+        return hub.raise(problem(hub,"Incomplete inventory"))
+    }
+    let expected: Vec<u64> = []
+    for row in rows.list() {
+        let id = row.g(c"id")
+        if !id.same(hub.key(id.uid())) { return hub.raise(problem(hub,"Invalid shade ID")) }
+        expected.push(id.uid())
+    }
+    if !same_ids(ids,expected) { return hub.raise(problem(hub,"Invalid shade inventory")) }
+    rows
+}
+
+priv fn fetch_scenes(task: J, deadline: J) -> J needs { Node } {
+    task.put(c"deadline",deadline)
+    task.set_b(c"begun",true)
+    let hub = task.g(c"platform").g(c"hub")
+    exchange(hub,"scenes",0,[],deadline).invoke(c"then",[task.cb("fetch_members")])
+}
+
+priv fn fetch_members(task: J, scenes: J) -> J needs { Node } {
+    task.put(c"heads",scenes)
+    let hub = task.g(c"platform").g(c"hub")
+    exchange(hub,"members",0,[],task.g(c"deadline")).invoke(c"then",[task.cb("catalog")])
+}
+
+priv fn catalog_ready(task: J, members: J) -> J needs { Node } {
+    let p = task.g(c"platform")
+    // Always fetch and parse both responses. Reuse the validated map only
+    // when both complete payloads match the last successful discovery byte
+    // for byte. Recheck the selected target and member availability below.
+    let heads = task.g(c"heads")
+    if task.flag(c"selected") && p.flag(c"catalogHeads")
+        && heads.g(c"bytes").invoke(c"equals",[p.g(c"catalogHeads")]).yes()
+        && members.g(c"bytes").invoke(c"equals",[p.g(c"catalogMembers")]).yes() {
+        return transmit_scene(task,p.g(c"scenes"))
+    }
+    let input = p.obj()
+    input.put(c"scenes",heads.g(c"data"))
+    input.put(c"members",members.g(c"data"))
+    let catalog = std.json.decode<Catalog>(input.json()) catch { std.json.Bad { .. } => {
+        return p.raise(problem(p,"Invalid PowerView catalog"))
+    } }
+    let .Some(scenes) = discover(catalog) else { return p.raise(problem(p,"Incomplete PowerView catalog")) }
+    if task.flag(c"selected") { return transmit_scene(task,scene_map(p,scenes)) }
+    if !p.flag(c"stopped") {
+        apply_catalog(p,scenes,heads.g(c"bytes"),members.g(c"bytes"))
+    }
+    p.none()
+}

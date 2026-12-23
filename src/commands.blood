@@ -1,0 +1,280 @@
+namespace powerview
+
+priv fn axis_set(axis: J, value: J, connection: J) -> J needs { Node } {
+    let shade = axis.g(c"shade")
+    let p = shade.g(c"platform")
+    if !shade.flag(c"present") || p.flag(c"stopped") { return p.raise(failure(p,false)) }
+    let kind = axis.int(c"kind")
+    let n = std.json.decode<i32>(value.json()) ?? 1000
+    let .Some(raw) = raw_value(SetPoint { model:shade.int(c"model"),kind,value:n }) else {
+        let hap = p.g(c"api").g(c"hap")
+        return p.raise(hap.g(c"HapStatusError").make([hap.g(c"HAPStatus").g(c"INVALID_VALUE_IN_REQUEST")]))
+    }
+    let batches = p.g(c"commands").g(c"batches")
+    let batch = batches.get(connection)
+    if !batch.has() {
+        batch = context(p)
+        batch.put(c"connection",connection)
+        batch.put(c"writes",p.arr())
+        batch.set_time(c"deadline",p.now() + Timings {}.write.to_i64())
+        batch.put(c"timer",batch.later("flush",Timings {}.batch))
+        batches.send(c"set",[connection,batch])
+    }
+    let writer = p.promise()
+    writer.put(c"id",shade.g(c"id"))
+    writer.set_n(c"kind",kind)
+    writer.set_n(c"raw",raw)
+    writer.set_n(c"value",n)
+    batch.g(c"writes").send(c"push",[writer])
+    writer.g(c"promise")
+}
+
+priv fn fail_batch(batch: J) needs { Node } {
+    let err = failure(batch.g(c"platform"),false)
+    for writer in batch.g(c"writes").list() { writer.send(c"reject",[err]) }
+}
+
+priv fn flush(p: J, connection: J) needs { Node } {
+    let batches = p.g(c"commands").g(c"batches")
+    let batch = batches.get(connection)
+    if !batch.has() { return }
+    batches.send(c"delete",[connection])
+    batch.g(c"timer").cancel()
+    let writes: Vec<Write> = []
+    let rollers: Vec<u64> = []
+    for writer in batch.g(c"writes").list() {
+        let id = writer.id(c"id")
+        if p.g(c"shades").lookup(id).int(c"model") == 1 { rollers.push(id) }
+        writes.push(Write { id,kind:writer.int(c"kind"),value:writer.int(c"value"),raw:writer.int(c"raw") })
+    }
+    let scenes: Vec<Scene> = []
+    // A single write or a batch with a non-roller cannot match a scene.
+    if writes.len() > 1 && writes.len() == rollers.len() {
+        for data in p.g(c"scenes").items() {
+            let scene = std.json.decode<Scene>(data.text()) catch { std.json.Bad { .. } => {
+                fail_batch(batch)
+                return
+            } }
+            scenes.push(scene)
+        }
+    }
+    let .Some(merged) = plan(Batch { writes,rollers,scenes }) else {
+        fail_batch(batch)
+        return
+    }
+    if merged.scene is .Some(id) {
+        let task = context(p)
+        task.put(c"writers",batch.g(c"writes"))
+        task.put(c"selected",p.g(c"scenes").lookup(id))
+        task.set_id(c"id",id)
+        issue(task,batch.g(c"deadline"))
+        return
+    }
+    for target in merged.targets {
+        let task = context(p)
+        let writers = p.arr()
+        for writer in batch.g(c"writes").list() {
+            if writer.id(c"id") == target.id { writers.send(c"push",[writer]) }
+        }
+        task.put(c"writers",writers)
+        task.set_id(c"id",target.id)
+        task.set_s(c"move",std.json.encode(target))
+        let waiting = p.g(c"shades").lookup(target.id).g(c"latest")
+        if waiting.flag(c"move") && replaceable(waiting) && p.g(c"shades").lookup(target.id).int(c"model") == 1 {
+            waiting.put(c"move",task.g(c"move"))
+            for writer in writers.list() { waiting.g(c"writers").send(c"push",[writer]) }
+            continue
+        }
+        issue(task,batch.g(c"deadline"))
+    }
+}
+
+priv fn switch_set(owner: J, value: J, connection: J, paired: bool) -> J needs { Node } {
+    let p = owner.g(c"platform")
+    if p.flag(c"stopped") { return p.raise(failure(p,false)) }
+    let id = owner.id(c"id")
+    if paired {
+        let current = pair_state(owner,p.g(c"scenes"),false,.Some(value.yes()),false)
+        let .Some(selected) = current.command else { return p.raise(failure(p,false)) }
+        id = selected
+    } else if !value.yes() { return p.none() }
+    let scene = p.g(c"scenes").lookup(id)
+    if !scene.has() { return p.raise(failure(p,false)) }
+    flush(p,connection)
+    let running = owner.g(c"running")
+    if running.has() && running.id(c"id") == id { return running.g(c"writer").g(c"promise") }
+    if paired && running.has() && replaceable(running) {
+        let waiting = p.promise()
+        running.set_id(c"id",id)
+        running.put(c"selected",scene)
+        running.g(c"writers").send(c"push",[waiting])
+        return waiting.g(c"promise")
+    }
+    let task = context(p)
+    let writer = p.promise()
+    task.put(c"owner",owner)
+    task.put(c"writer",writer)
+    task.put(c"writers",p.array([writer]))
+    task.set_b(c"paired",paired)
+    task.set_id(c"id",id)
+    task.put(c"selected",scene)
+    owner.put(c"running",task)
+    issue(task,p.time(p.now() + Timings {}.write.to_i64()))
+    writer.g(c"promise")
+}
+
+// The blinds a command will move, before it has been sent.
+priv fn members_of(task: J) -> Vec<J> needs { Node } {
+    let shades = task.g(c"platform").g(c"shades")
+    if !task.flag(c"selected") { return [shades.lookup(task.id(c"id"))] }
+    let result: Vec<J> = []
+    let scene = std.json.decode<Scene>(task.g(c"selected").text()) catch { std.json.Bad { .. } => { return result } }
+    for target in scene.targets {
+        let shade = shades.lookup(target.id)
+        if shade.has() { result.push(shade) }
+    }
+    result
+}
+
+priv fn newest(task: J, origin: J) -> bool needs { Node } {
+    for shade in members_of(task) { if !shade.g(c"latest").same(origin) { return false } }
+    true
+}
+
+// A press that is still waiting its turn takes the newest value instead of
+// sending both. Any later command for one of its blinds keeps them in order.
+priv fn replaceable(task: J) -> bool needs { Node } { !task.flag(c"begun") && newest(task,task) }
+
+// Start motors that stopped when their target changed. The first command was
+// acknowledged. A newer press for any of the same blinds cancels the repeat.
+priv fn repeat_command(task: J, origin: J) needs { Node } {
+    let p = task.g(c"platform")
+    task.put(c"origin",origin)
+    task.set_b(c"again",true)
+    task.put(c"writers",p.arr())
+    task.set_time(c"started",task.now())
+    let deadline = p.time(p.now() + Timings {}.write.to_i64())
+    let operation = enqueue(p.g(c"hub"),task.cb("repeat_start"),deadline,true)
+    operation.send(c"then",[task.cb("accepted"),task.cb("unconfirmed")])
+}
+
+priv fn repeat_start(task: J, deadline: J) -> J needs { Node } {
+    if !newest(task,task.g(c"origin")) { return resolved(task) }
+    if task.flag(c"selected") { fetch_scenes(task,deadline) } else { send_shade(task,deadline) }
+}
+
+priv fn issue(task: J, deadline: J) needs { Node } {
+    let hub = task.g(c"platform").g(c"hub")
+    for shade in members_of(task) { shade.put(c"latest",task) }
+    let send = if task.flag(c"selected") { "fetch_scenes" } else { "send_shade" }
+    task.set_time(c"started",task.now())
+    let operation = enqueue(hub,task.cb(send),deadline,true)
+    operation.send(c"then",[task.cb("accepted"),task.cb("unconfirmed")])
+}
+
+priv fn transmit_scene(task: J, latest: J) -> J needs { Node } {
+    let p = task.g(c"platform")
+    if task.flag(c"paired") && !pair_state(task.g(c"owner"),latest,false,.None,false).valid {
+        return p.raise(problem(p,"Paired presets changed"))
+    }
+    let id = task.id(c"id")
+    let selected = std.json.decode<Scene>(task.g(c"selected").text()) catch { std.json.Bad { .. } => {
+        return p.raise(problem(p,"Invalid selected scene"))
+    } }
+    let .Some(fresh) = scene_at(latest,id) else { return p.raise(problem(p,"Scene disappeared")) }
+    let known: Vec<u64> = []
+    for shade in p.g(c"shades").items() {
+        if shade.flag(c"present") { known.push(shade.id(c"id")) }
+    }
+    if !unchanged(Check { selected, fresh:fresh.clone(), known }) {
+        return p.raise(problem(p,"Scene targets changed or unavailable"))
+    }
+    activate(task,p.g(c"hub"),fresh,task.g(c"deadline"))
+}
+
+priv fn activate(task: J, hub: J, scene: Scene, deadline: J) -> J needs { Node } {
+    if scene.targets.is_empty() { return reject(hub,problem(hub,"Empty scene")) }
+    task.set_s(c"targets",std.json.encode(scene.targets))
+    exchange(hub,"activate",scene.id,[],deadline).invoke(c"then",[task.cb("check_ack")])
+}
+
+priv fn send_shade(task: J, deadline: J) -> J needs { Node } {
+    let p = task.g(c"platform")
+    let id = task.id(c"id")
+    task.set_b(c"begun",true)
+    if !p.g(c"shades").lookup(id).flag(c"present") { return reject(p,problem(p,"Missing shade")) }
+    let target = std.json.decode<Target>(task.g(c"move").text()) catch { std.json.Bad { .. } => {
+        return reject(p,problem(p,"Invalid shade target"))
+    } }
+    let targets: Vec<Target> = [target]
+    task.set_s(c"targets",std.json.encode(targets))
+    exchange(p.g(c"hub"),"move",id,targets[0].axes,deadline).invoke(c"then",[task.cb("check_ack")])
+}
+
+priv fn check_ack(task: J, body: J) -> J needs { Node } {
+    let id = task.id(c"id")
+    let targets = std.json.decode<Vec<Target>>(task.g(c"targets").text()) ?? []
+    if task.flag(c"selected") {
+        let data = if body.flag(c"scene") { body.g(c"scene") } else { body }
+        let response = std.json.decode<SceneResponse>(data.json()) catch { std.json.Bad { .. } => {
+            return task.raise(problem(task,"Malformed scene acknowledgement"))
+        } }
+        let expected: Vec<u64> = []
+        for t in targets { expected.push(t.id) }
+        if !data.flag(c"error") && acknowledged(Acknowledgement { id, expected, response }) { return task.none() }
+    } else if targets.len() == 1 && read_reply(body,id,false,targets[0].axes).is_some() {
+        return task.none()
+    }
+    task.raise(problem(task,"Hub did not acknowledge the requested targets"))
+}
+
+priv fn complete(task: J, ok: bool, err: J) needs { Node } {
+    let p = task.g(c"platform")
+    // An expired press never began. Later presses must not join it.
+    task.set_b(c"begun",true)
+    let owner = task.g(c"owner")
+    if owner.has() && owner.g(c"running").same(task) {
+        owner.put(c"running", p.none())
+        if !task.flag(c"paired") && !p.flag(c"stopped") { let _ = owner.later("reset_button",Timings {}.reset_button) }
+    }
+    // Only a transmitted request can have moved a motor. After an ambiguous
+    // reply check the radio, without writing again or publishing the target.
+    let again = task.flag(c"again")
+    // A skipped repeat was replaced by a newer press. A failed one leaves the
+    // check of the acknowledged command in place.
+    if again && ok && !task.flag(c"targets") { return }
+    if task.flag(c"targets") && !p.flag(c"stopped") && (ok || !again) {
+        let targets = std.json.decode<Vec<Target>>(task.g(c"targets").text()) ?? []
+        let changed = false
+        for target in targets {
+            let shade = p.g(c"shades").lookup(target.id)
+            let turn = if again { shade.g(c"pending").flag(c"resend") } else { ok && redirected(p,target) }
+            verify_target(p,target,ok)
+            let pending = shade.g(c"pending")
+            pending.put(c"origin",if again { task.g(c"origin") } else { task })
+            if turn && !task.flag(c"last") { pending.set_s(c"resend",std.json.encode(target)) }
+            changed = changed || turn
+        }
+        if changed && !again {
+            let repeat = context(p)
+            for key in [c"owner",c"paired",c"id",c"selected",c"move"] { repeat.put(key,task.g(key)) }
+            repeat_command(repeat,task)
+        }
+        publish_all(p)
+    }
+    if !p.flag(c"stopped") {
+        let elapsed = p.now() - task.g(c"started").long()
+        let kind = if task.flag(c"selected") { "Scene" } else { "Shade" }
+        let id = task.id(c"id")
+        if ok && again { info_log(p,"$kind $id sent again after a change of direction") }
+        else if ok { info_log(p,"$kind $id acknowledged in $elapsed ms") }
+        else if err.g(c"code").text() == "ETIMEDOUT" { warn(p,"$kind $id timed out after $elapsed ms") }
+        else if !task.flag(c"targets") { warn(p,"$kind $id was not sent. Check the hub and preset membership.") }
+        else { warn(p,"$kind $id unconfirmed after $elapsed ms. Checking positions.") }
+    }
+    for writer in task.g(c"writers").list() {
+        if ok { writer.send(c"resolve",[]) } else {
+            writer.send(c"reject",[failure(p,err.g(c"code").text() == "ETIMEDOUT")])
+        }
+    }
+}

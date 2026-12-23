@@ -1,0 +1,59 @@
+namespace powerview
+
+test "partial and repeated IDs do not acknowledge a command" {
+    let a: Vec<u64> = [1, 2, 3]
+    assert same_ids(a, [2, 1, 3])
+    assert !same_ids(a, [1, 2])
+    assert !same_ids([1, 1, 2], a)
+    assert !same_ids(a, [1, 1, 3])
+}
+
+test "the ABI decodes and validates one axis" {
+    let input = std.bytes.of_str("{\"posKind1\":1,\"position1\":50000}")
+    let s = dispatch("positions", input) ?? "bad"
+    assert s == "[{\"kind\":1,\"raw\":50000}]"
+}
+
+test "only complete pairs of axes are valid" {
+    let p = Positions { kind: 1, position1: 0 }
+    assert axes_of(p).is_some()
+    p.other = .Some(2)
+    assert axes_of(p).is_none()
+    p.position2 = .Some(0)
+    assert axes_of(p).is_some()
+    p.other = .Some(1)
+    assert axes_of(p).is_none()
+    p.other = .None
+    assert axes_of(p).is_none()
+}
+
+test "unsafe integer identifiers cannot be sent over the JavaScript interface" {
+    assert valid_id(9007199254740991)
+    assert !valid_id(9007199254740992)
+    assert !valid_id(0)
+    assert request(Operation { action: "activate", id: 0 }).is_none()
+    assert request(Operation { action: "refresh", id: 9007199254740992 }).is_none()
+    assert request(Operation { action: "move", id: 1 }).is_none()
+    assert request(Operation { action: "unrecognized", id: 1 }).is_none()
+}
+
+test "direct reads must positively confirm radio contact" {
+    let r = Readback {
+        id: 1, refresh: true, requested: [],
+        shade: ShadeResponse { id: 1, positions: Positions { kind: 1, position1: 0 } },
+    }
+    assert readback(r).is_none()
+    r.shade.timed_out = .Some(true)
+    assert readback(r).is_none()
+    r.shade.timed_out = .Some(false)
+    assert readback(r).is_some()
+    r.shade.id = 2
+    assert readback(r).is_none()
+}
+
+test "name decoding accepts UTF-8 and rejects invalid data" {
+    assert (decode_name("Q2Fmw6k=") ?? "") == "Café"
+    assert decode_name("====").is_none()
+    assert decode_name("%%%").is_none()
+    assert decode_name("/w==").is_none()
+}

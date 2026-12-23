@@ -1,0 +1,40 @@
+{
+  "name": "homebridge-powerview-gen2",
+  "version": "1.0.0",
+  "displayName": "PowerView Gen 2",
+  "description": "Control PowerView Gen 2 shades and scenes in Apple Home and with Siri.",
+  "license": "ISC",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/brandonarrindell/homebridge-powerview-gen2.git"
+  },
+  "keywords": [
+    "homebridge-plugin",
+    "supports-hap",
+    "powerview",
+    "hunter-douglas",
+    "shades",
+    "blinds",
+    "homekit",
+    "blood"
+  ],
+  "scripts": {
+    "build": "sh scripts/build.sh",
+    "test": "sh scripts/check.sh && npm run build && node --test --test-timeout=60000 test/*.test.js",
+    "package": "sh scripts/package.sh"
+  },
+  "main": "./powerview.node",
+  "engines": {
+    "node": "^26.5.0",
+    "homebridge": "^2.6.0"
+  },
+  "files": [
+    "powerview.node",
+    "config.schema.json",
+    "licenses"
+  ],
+  "devDependencies": {
+    "homebridge": "2.6.0"
+  }
+}

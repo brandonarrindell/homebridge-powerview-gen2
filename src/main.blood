@@ -1,0 +1,202 @@
+namespace powerview
+
+@export("napi_register_module_v1")
+pub fn register(env: u64, exports: u64) -> u64 {
+    provide { Node } {
+        let j = J { e: env, h: exports }
+        j.dispatcher = j.fn_handle(0).h
+        let plugin = j.fn_handle(1)
+        plugin.put(c"PowerViewHub",j.fn_handle(3))
+        plugin.put(c"protocol",j.cb("protocol"))
+        plugin.put(c"mergeWrites",j.cb("merge"))
+        plugin.h
+    }
+}
+
+@export("powerview_event")
+pub fn handle_event(env: u64, info: u64) -> u64 {
+    provide { Node } {
+        let count: u64 = 6
+        let args: Vec<u64> = Vec.filled(6, 0)
+        let tag: u64 = 0
+        let receiver: u64 = 0
+        if Node.info(env, info, mut count, mut args, mut receiver, mut tag) != 0 { return 0 }
+        let j = J { e: env, h: receiver }
+        if tag == 4 {
+            j.dispatcher = args[0]
+            return refresh_pair(j,true).h
+        }
+        for i in 0..6 { if args[i] == 0 { args[i] = j.none().h } }
+        if tag == 1 {
+            let api = j.wrap(args[0])
+            api.send(c"registerPlatform", [j.s("homebridge-powerview-gen2"), j.s("PowerView"), j.fn_handle(2), j.b(true)])
+            return j.none().h
+        }
+        if tag == 0 {
+            j.dispatcher = args[0]
+            return route(j,j.wrap(args[1]).text(),j.wrap(args[2]),j.wrap(args[3]),j.wrap(args[4])).h
+        }
+        j.dispatcher = j.fn_handle(0).h
+        if tag == 2 { return construct(j,j.wrap(args[0]),j.wrap(args[1]),j.wrap(args[2])).h }
+        make_hub(j,j.wrap(args[0]).text()).h
+    }
+}
+
+priv fn poll(p: J) -> J needs { Node } {
+    let hub = p.g(c"hub")
+    let d = p.time(p.now() + Timings {}.list_timeout.to_i64())
+    enqueue(hub,hub.cb("hub_shades"),d,false).invoke(c"then",[p.cb("inventory"),p.cb("poll_error")])
+}
+
+priv fn discover_all(p: J) -> J needs { Node } {
+    let t = context(p)
+    let d = p.time(p.now() + Timings {}.discovery_timeout.to_i64())
+    enqueue(p.g(c"hub"),t.cb("fetch_scenes"),d,false).invoke(c"catch",[p.cb("discover_error")])
+}
+
+priv fn start(p: J) -> J needs { Node } {
+    if p.flag(c"started") || p.flag(c"stopped") { return resolved(p) }
+    p.set_b(c"started",true)
+    poll(p).invoke(c"then",[p.cb("discover")]).invoke(c"then",[p.cb("ready")])
+}
+
+priv fn ready(p: J) needs { Node } {
+    if p.flag(c"stopped") { return }
+    let timers = Timings {}
+    p.put(c"poll",p.global().invoke(c"setInterval",[p.cb("tick"),p.n(timers.poll)]))
+    p.put(c"discovery",p.global().invoke(c"setInterval",[p.cb("discover"),p.n(timers.discovery)]))
+    let shades = p.g(c"shades").id(c"size")
+    let scenes = p.g(c"scenes").id(c"size")
+    info_log(p,"Ready with $shades shades and $scenes native scenes")
+    // Pairing two scenes as a switch needs these IDs.
+    for shade in p.g(c"shades").items() {
+        let id = shade.id(c"id")
+        let name = shade.g(c"accessory").g(c"displayName").text()
+        info_log(p,"Shade $id: $name")
+    }
+    for data in p.g(c"scenes").items() {
+        let scene = std.json.decode<Scene>(data.text()) catch { std.json.Bad { .. } => { continue } }
+        info_log(p,"Scene ${scene.id}: ${scene.name}")
+    }
+}
+
+priv fn stop(p: J) needs { Node } {
+    if p.flag(c"stopped") { return }
+    p.set_b(c"stopped",true)
+    p.g(c"poll").cancel()
+    p.g(c"discovery").cancel()
+    let batches = p.g(c"commands").g(c"batches")
+    for batch in batches.items() {
+        batch.g(c"timer").cancel()
+        fail_batch(batch)
+    }
+    batches.send(c"clear",[])
+    close_hub(p.g(c"hub"))
+    for shade in p.g(c"shades").items() { shade.g(c"timer").cancel() }
+}
+
+// The diagnostic entry points share the same Blood policy and wire decoder
+// as the runtime. HomeKit callbacks do not pass through the JSON dispatcher.
+priv fn protocol_call(j: J, op: J, input: J) -> J needs { Node } {
+    let bytes = std.bytes.of_str(input.json())
+    let data = dispatch(op.text(),bytes) ?? ""
+    if data.is_empty() || data == "null" { return j.raise(problem(j,"Invalid PowerView input")) }
+    j.parse(data)
+}
+
+priv fn merge_map(j: J, input: J) -> J needs { Node } {
+    let writes = std.json.decode<Vec<Write>>(input.json()) ?? []
+    let result = j.map()
+    if plan(Batch { writes,scenes:[],rollers:[] }) is .Some(merged) {
+        for t in merged.targets {
+            let axes = j.map()
+            for a in t.axes { axes.store(a.kind.to_u64(),j.n(a.raw)) }
+            result.store(t.id,axes)
+        }
+    }
+    result
+}
+
+/// The dispatcher passes the bound receiver, event name and arguments.
+priv fn route(j: J, event: str, a: J, b: J, c: J) -> J needs { Node } {
+    match event {
+        "start" => { return start(j) }
+        "stop" => stop(j),
+        "ready" => ready(j),
+        "restore" => restore(j,a),
+        "tick" => {
+            if !j.flag(c"stopped") { expire_readings(j) }
+            if !j.g(c"hub").flag(c"active") && !j.flag(c"stopped") { let _ = poll(j) }
+            for pair in j.g(c"pairs").items() { let _ = refresh_pair(pair,false) }
+        }
+        "poll" => { return poll(j) }
+        "discover" => { if !j.flag(c"stopped") { return discover_all(j) } }
+        "inventory" => inventory_ready(j,a),
+        "check_inventory" => { return check_inventory(j,a) }
+        "poll_error" => {
+            if !j.flag(c"stopped") { warn(j,"Shade discovery failed") }
+            publish_all(j)
+        }
+        "discover_error" => { if !j.flag(c"stopped") { warn(j,"Scene discovery failed") } }
+        "hub_run" => { return enqueue(j,a,b,c.yes()) }
+        "hub_close" => close_hub(j),
+        "hub_request" => { return http(j,"request",a.text(),b,"") }
+        "hub_shades" => { return fetch_shades(j,a) }
+        "hub_activate" => {
+            let scene = std.json.decode<Scene>(a.text()) catch { std.json.Bad { .. } => {
+                return j.raise(problem(j,"Invalid scene"))
+            } }
+            let task = j.obj()
+            task.set_id(c"id",scene.id)
+            task.put(c"selected",a)
+            return activate(task,j,scene,b)
+        }
+        "expire" => expire(j),
+        "pump" => pump(j),
+        "finish" => finish_job(j,a,true),
+        "fail" => finish_job(j,a,false),
+        "response" => receive(j,a),
+        "chunk" => chunk(j,a),
+        "http_end" => http_end(j),
+        "http_timeout" => end_http(j,timeout(j),false),
+        "http_error" => end_http(j,a,false),
+        "fetch_scenes" => { return fetch_scenes(j,a) }
+        "fetch_members" => { return fetch_members(j,a) }
+        "catalog" => { return catalog_ready(j,a) }
+        "get_read" => { return j.g(c"readAt") }
+        "get_refresh" => { return j.g(c"radioAt") }
+        "set_read" => change_clock(j,c"readAt",a),
+        "set_refresh" => change_clock(j,c"radioAt",a),
+        "axis_get" => { return axis_get(j,c"read") }
+        "target_get" => { return axis_get(j,c"write") }
+        "motion_get" => { return axis_get(j,c"motion") }
+        "axis_set" => { return axis_set(j,a,c) }
+        "unavailable" => { return j.raise(failure(j,false)) }
+        "pair_refresh" => { return refresh_pair(j,false) }
+        "pair_set" => { return switch_set(j,a,c,true) }
+        "button_get" => { return j.b(false) }
+        "button_set" => { return switch_set(j,a,c,false) }
+        "reset_button" => {
+            if !j.g(c"platform").flag(c"stopped") && !j.flag(c"running") { j.g(c"on").send(c"updateValue",[j.b(false)]) }
+        }
+        "flush" => flush(j.g(c"platform"),j.g(c"connection")),
+        "repeat_start" => { return repeat_start(j,a) }
+        "send_shade" => { return send_shade(j,a) }
+        "check_ack" => { return check_ack(j,a) }
+        "accepted" => complete(j,true,a),
+        "unconfirmed" => complete(j,false,a),
+        "radio_due" => radio_due(j),
+        "radio_start" => { return radio_start(j,a) }
+        "radio_ok" => { return quiet_time(j,a,true) }
+        "radio_error" => { return quiet_time(j,a,false) }
+        "unpause" => {
+            if j.flag(c"ok") { j.send(c"resolve",[j.g(c"reply")]) } else { j.send(c"reject",[j.g(c"reply")]) }
+        }
+        "radio_ready" => radio_ready(j,a),
+        "radio_failed" => radio_failed(j),
+        "protocol" => { return protocol_call(j,a,b) }
+        "merge" => { return merge_map(j,a) }
+        _ => { return j.raise(problem(j,"Unknown native callback")) }
+    }
+    j.none()
+}

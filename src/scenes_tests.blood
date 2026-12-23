@@ -1,0 +1,57 @@
+namespace powerview
+
+priv fn two_blinds(id: u64, raw: i32) -> Scene {
+    let axis = Axis { kind: 1, raw }
+    Scene { id, name: "Room $id", targets: [Target { id: 11, axes: [axis] }, Target { id: 22, axes: [axis] }] }
+}
+
+test "two identical presets are ambiguous and duplicate writes never create a group" {
+    let first = Write { id: 22, kind: 1, value: 0, raw: 0 }
+    let last = Write { id: 11, kind: 1, value: 0, raw: 0 }
+    let batch = Batch { writes: [first, last], rollers: [11, 22], scenes: [two_blinds(5, 0)] }
+    let fallback = Plan { targets: [] }
+    assert ((plan(batch) ?? fallback).scene ?? 0) == 5
+    batch.scenes.push(two_blinds(6, 0))
+    assert (plan(batch) ?? fallback).scene.is_none()
+    batch.scenes = [two_blinds(5, 0)]
+    batch.writes.push(first)
+    assert (plan(batch) ?? fallback).scene.is_none()
+}
+
+test "shared members are allowed but reuse of a scene ID is rejected" {
+    let pairs: Vec<Pair> = [
+        Pair { name: "A", up: 1, down: 2, ids: [11, 22] },
+        Pair { name: "B", up: 3, down: 4, ids: [11, 33] },
+    ]
+    assert unique_pairs(pairs)
+    pairs[1].down = 1
+    assert !unique_pairs(pairs)
+}
+
+test "an uncertain member blocks Off until a known position or acknowledged target arrives" {
+    let r = Reading { id: 11, roller: true, present: true, position: .Some(0) }
+    let s = Switch {
+        pair: Pair { name: "Pair", up: 1, down: 2, ids: [11, 22] },
+        up: .Some(two_blinds(1, 50000)), down: .Some(two_blinds(2, 0)),
+        readings: [r, Reading { id: 22, roller: true, present: true, uncertain: true }],
+    }
+    assert status(s).valid && status(s).on.is_none()
+    s.readings[0].target = .Some(76)
+    assert status(s).on ?? false
+    s.readings[0].target = .Some(0)
+    s.readings[1].target = .Some(0)
+    assert !(status(s).on ?? true)
+    s.readings[1].present = false
+    assert !status(s).valid
+}
+
+test "only two complete missing inventories retire an unpaired button" {
+    let s = InventoryState { scenes: [], cached: [41], pairs: [], invalid_config: false }
+    assert accessories(s).retire.is_empty()
+    s.previous = .Some([41])
+    assert accessories(s).retire.is_empty()
+    s.previous = .Some([])
+    assert accessories(s).retire.contains(41)
+    s.invalid_config = true
+    assert accessories(s).retire.is_empty()
+}

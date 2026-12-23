@@ -1,0 +1,206 @@
+namespace powerview
+
+/// A lift, second rail or tilt value. The hub's wire range is 0..65535.
+@derive(std.Json, Eq, Copy)
+priv struct Axis { kind: i32, raw: i32 }
+
+@derive(std.Json)
+priv struct Target { id: u64, axes: Vec<Axis> }
+
+@derive(std.Json, Copy)
+priv struct Positions {
+    @std.Json(rename: "posKind1") kind: i32,
+    position1: i32,
+    @std.Json(rename: "posKind2", omit_empty: true) other: Option<i32> = .None,
+    @std.Json(omit_empty: true) position2: Option<i32> = .None,
+}
+
+priv fn valid_id(id: u64) -> bool { id > 0 && id <= 9007199254740991 }
+
+/// Match unordered IDs exactly. A repeated ID must not satisfy a missing member.
+priv fn same_ids(actual: Vec<u64>, expected: Vec<u64>) -> bool {
+    if actual.len() != expected.len() { return false }
+    let remaining: Set<u64> = Set.new()
+    for id in expected {
+        if !valid_id(id) || remaining.contains(id) { return false }
+        remaining.insert(id)
+    }
+    for id in actual {
+        if !remaining.contains(id) { return false }
+        let _ = remaining.remove(id)
+    }
+    true
+}
+
+priv fn valid_axis(axis: Axis) -> bool {
+    axis.kind >= 1 && axis.kind <= 3 && axis.raw >= 0 && axis.raw <= 65535
+}
+
+priv fn axes_of(p: Positions) -> Option<Vec<Axis>> {
+    let first = Axis { kind: p.kind, raw: p.position1 }
+    if !valid_axis(first) { return .None }
+    let axes: Vec<Axis> = []
+    axes.push(first)
+    if p.other is .Some(kind) {
+        let .Some(value) = p.position2 else { return .None }
+        let second = Axis { kind, raw: value }
+        if kind == first.kind || !valid_axis(second) { return .None }
+        axes.push(second)
+    } else if p.position2.is_some() {
+        return .None
+    }
+    .Some(axes)
+}
+
+priv fn encode_target(target: Target) -> Option<Positions> {
+    let axes = target.axes.view_of()
+    if !valid_id(target.id) || axes.is_empty() || axes.len() > 2 { return .None }
+    let p = Positions { kind: axes[0].kind, position1: axes[0].raw }
+    if axes.len() == 2 {
+        p.other = .Some(axes[1].kind)
+        p.position2 = .Some(axes[1].raw)
+    }
+    if axes_of(p).is_none() { return .None }
+    .Some(p)
+}
+
+@derive(std.Json)
+priv struct Inventory { ids: Vec<u64>, expected: Vec<u64> }
+
+@derive(std.Json)
+priv struct SceneHead { id: u64, name: str }
+
+@derive(std.Json, Copy)
+priv struct Member {
+    id: u64,
+    @std.Json(rename: "sceneId") scene: u64,
+    @std.Json(rename: "shadeId") shade: u64,
+    positions: Positions,
+}
+
+@derive(std.Json)
+priv struct SceneList {
+    @std.Json(rename: "sceneIds") ids: Vec<u64>,
+    @std.Json(rename: "sceneData") rows: Vec<SceneHead>,
+}
+
+@derive(std.Json)
+priv struct MemberList {
+    @std.Json(rename: "sceneMemberIds") ids: Vec<u64>,
+    @std.Json(rename: "sceneMemberData") rows: Vec<Member>,
+}
+
+@derive(std.Json)
+priv struct Catalog { scenes: SceneList, members: MemberList }
+
+@derive(std.Json)
+priv struct Scene { id: u64, name: str, targets: Vec<Target> }
+
+/// Only publish a complete snapshot. Invalid or orphaned members abort discovery.
+priv fn discover(data: Catalog) -> Option<Vec<Scene>> {
+    let scenes: Vec<Scene> = []
+    let ids: Vec<u64> = []
+    let index: Map<u64, u64> = Map.new()
+    for row in data.scenes.rows {
+        let .Some(name) = decode_name(row.name) else { return .None }
+        ids.push(row.id)
+        index.insert(row.id, scenes.len())
+        scenes.push(Scene { id: row.id, name, targets: [] })
+    }
+    if !same_ids(data.scenes.ids, ids) { return .None }
+    ids.clear()
+    for row in data.members.rows {
+        ids.push(row.id)
+        let .Some(i) = index.lookup(row.scene) else { return .None }
+        if !valid_id(row.shade) { return .None }
+        for other in scenes[i].targets {
+            if other.id == row.shade { return .None }
+        }
+        let .Some(axes) = axes_of(row.positions) else { return .None }
+        scenes[i].targets.push(Target { id: row.shade, axes })
+    }
+    if !same_ids(data.members.ids, ids) { return .None }
+    .Some(scenes)
+}
+
+@derive(std.Json)
+priv struct SceneResponse {
+    id: Option<u64> = .None,
+    @std.Json(rename: "shadeIds") ids: Vec<u64>,
+    @std.Json(rename: "timedOut") timed_out: bool = false,
+}
+
+@derive(std.Json)
+priv struct Acknowledgement { id: u64, expected: Vec<u64>, response: SceneResponse }
+
+priv fn acknowledged(ack: Acknowledgement) -> bool {
+    !ack.response.timed_out && valid_id(ack.id) && !ack.expected.is_empty()
+        && (ack.response.id ?? ack.id) == ack.id && same_ids(ack.response.ids, ack.expected)
+}
+
+@derive(std.Json, Copy)
+priv struct ShadeResponse {
+    id: u64,
+    @std.Json(rename: "timedOut") timed_out: Option<bool> = .None,
+    positions: Positions,
+}
+
+@derive(std.Json)
+priv struct Readback { id: u64, refresh: bool, requested: Vec<Axis>, shade: ShadeResponse }
+
+priv fn readback(reply: Readback) -> Option<Vec<Axis>> {
+    if reply.shade.id != reply.id || !valid_id(reply.id) { return .None }
+    // Direct radio reads require a positive response. Older PUT replies can omit timedOut.
+    if reply.shade.timed_out ?? reply.refresh { return .None }
+    let .Some(axes) = axes_of(reply.shade.positions) else { return .None }
+    for want in reply.requested {
+        if !axes.any({ axis => axis.kind == want.kind }) { return .None }
+    }
+    .Some(axes)
+}
+
+priv fn decode_name(encoded: str) -> Option<str> {
+    let bytes = std.bytes.of_str(encoded)
+    let decoded = std.enc.base64_decode_vec_with(bytes, .Standard, .Lenient) catch { std.Malformed { .. } => { return .None } }
+    let text = std.text.from_utf8_slice(decoded) catch { std.Malformed { .. } => { return .None } }
+    let name = text.trim()
+    if name.is_empty() { return .None }
+    .Some(name)
+}
+
+@derive(std.Json)
+priv struct Operation { action: str, id: u64 = 0, axes: Vec<Axis> = [] }
+
+@derive(std.Json, Copy)
+priv struct Move { positions: Positions }
+
+@derive(std.Json, Copy)
+priv struct Body { shade: Move }
+
+@derive(std.Json)
+priv struct Request { path: str, body: Option<Body> = .None }
+
+/// Gen 2 uses a GET for scene activation. It has side effects and must
+/// never be retried. Only individual movements send a PUT body.
+priv fn request(op: Operation) -> Option<Request> {
+    let id = op.id
+    match op.action {
+        "shades" => .Some(Request { path: "shades" }),
+        "scenes" => .Some(Request { path: "scenes" }),
+        "members" => .Some(Request { path: "scenemembers" }),
+        "activate" => {
+            if !valid_id(id) { return .None }
+            .Some(Request { path: "scenes?sceneId=$id" })
+        }
+        "refresh" => {
+            if !valid_id(id) { return .None }
+            .Some(Request { path: "shades/$id?refresh=true" })
+        }
+        "move" => {
+            let .Some(positions) = encode_target(Target { id, axes: op.axes.clone() }) else { return .None }
+            let body = Body { shade: Move { positions } }
+            .Some(Request { path: "shades/$id", body: .Some(body) })
+        }
+        _ => .None,
+    }
+}

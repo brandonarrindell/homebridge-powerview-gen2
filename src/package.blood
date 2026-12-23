@@ -1,0 +1,7 @@
+Package {
+    name: "powerview"
+    entry: "powerview.register"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["napi_*", "clock_gettime", "powerview_event"] }
+}

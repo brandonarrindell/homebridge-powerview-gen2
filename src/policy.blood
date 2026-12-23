@@ -1,0 +1,122 @@
+namespace powerview
+
+@derive(std.Json, Copy)
+priv struct Timings {
+    write: i32 = 7500,
+    batch: i32 = 180,
+    request: i32 = 5000,
+    radio: i32 = 8000,
+    radio_gap: i32 = 250,
+    verify: i32 = 25000,
+    retry: i32 = 1000,
+    settle: i32 = 5000,
+    poll: i32 = 30000,
+    discovery: i32 = 300000,
+    list_timeout: i32 = 10000,
+    discovery_timeout: i32 = 45000,
+    refresh_timeout: i32 = 90000,
+    reset_button: i32 = 250,
+}
+
+@derive(std.Json, Copy)
+priv struct Read { enabled: bool, pending: bool, invalid: bool, age: i64, radio_age: i64 }
+
+@derive(std.Json, Copy)
+priv struct Decision { refresh: bool, available: bool }
+
+priv fn read(r: Read) -> Decision {
+    Decision {
+        refresh: r.enabled && !r.pending && r.radio_age > 60000,
+        available: !r.invalid && r.age <= 90000,
+    }
+}
+
+@derive(std.Json, Copy)
+priv struct Attempt { count: u32, moved: bool }
+
+@derive(std.Json, Copy)
+priv struct Retry { delay: i32, invalidate: bool, next: u32 }
+
+/// Only direct reads may be retried. One dropped reply keeps the previous
+/// reading, then clear the expected position and back off up to five minutes.
+/// A motor that just accepted a move gets one more read before it is faulted.
+priv fn retry(attempt: Attempt) -> Retry {
+    if attempt.moved && attempt.count == 1 {
+        return Retry { delay: Timings {}.settle, invalidate: false, next: 2 }
+    }
+    let failed = if attempt.moved && attempt.count > 1 { attempt.count - 1 } else { attempt.count }
+    let delay = match failed {
+        0 => Timings {}.retry,
+        1 => 30000,
+        2 => 60000,
+        3 => 120000,
+        4 => 240000,
+        _ => 300000,
+    }
+    Retry { delay, invalidate: failed > 0, next: std.num.min(10,failed + 1) }
+}
+
+@derive(std.Json, Copy)
+priv struct Look { value: i32, last: Option<i32> = .None, looks: i32 = 0 }
+
+/// A slow motor can still be travelling when it is first checked. A position
+/// short of the target is final once two direct readings agree. Bound the
+/// extra checks so a blind that never reports a steady value still finishes.
+priv fn travelling(look: Look) -> bool {
+    if look.looks >= 6 { return false }
+    let .Some(last) = look.last else { return true }
+    look.value > last + 1 || look.value < last - 1
+}
+
+@derive(std.Json, Copy)
+priv struct PairState { up: u64, down: u64, valid: bool }
+
+@derive(std.Json)
+priv struct InventoryState {
+    scenes: Vec<Scene>,
+    previous: Option<Vec<u64>> = .None,
+    cached: Vec<u64>,
+    pairs: Vec<PairState>,
+    invalid_config: bool,
+}
+
+@derive(std.Json)
+priv struct Accessories {
+    buttons: Vec<u64> = [],
+    retire: Vec<u64> = [],
+    bind: Vec<u64> = [],
+    retire_old_pairs: bool = false,
+}
+
+/// Removing a HomeKit accessory can break automations. Require two complete
+/// inventories to agree, or a validated replacement for both preset buttons.
+priv fn accessories(state: InventoryState) -> Accessories {
+    if state.invalid_config { return Accessories {} }
+    let paired: Set<u64> = Set.new()
+    let result = Accessories { retire_old_pairs: true }
+    for pair in state.pairs {
+        paired.insert(pair.up)
+        paired.insert(pair.down)
+        if pair.valid {
+            result.bind.push(pair.up)
+            if state.cached.contains(pair.up) { result.retire.push(pair.up) }
+            if state.cached.contains(pair.down) { result.retire.push(pair.down) }
+        } else {
+            result.retire_old_pairs = false
+        }
+    }
+    for scene in state.scenes {
+        if !paired.contains(scene.id) && !scene.targets.is_empty() {
+            result.buttons.push(scene.id)
+        }
+    }
+    for id in state.cached {
+        if paired.contains(id) { continue }
+        if state.previous is .Some(previous) {
+            if !previous.contains(id) && !state.scenes.any({ scene => scene.id == id }) {
+                result.retire.push(id)
+            }
+        }
+    }
+    result
+}

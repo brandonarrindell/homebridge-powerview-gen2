@@ -1,0 +1,423 @@
+namespace powerview
+
+// Status characteristics are explicit additions to the existing covering.
+// Reuse restored instances so their HomeKit identifiers stay stable.
+priv fn status_characteristic(service: J, kind: J) -> J needs { Node } {
+    if service.invoke(c"testCharacteristic",[kind]).yes() {
+        return service.invoke(c"getCharacteristic",[kind])
+    }
+    service.invoke(c"addCharacteristic",[kind])
+}
+
+priv fn bind_axis(shade: J, service: J, kind: i32, current: J, target: J) needs { Node } {
+    let axis = shade.obj()
+    let read_char = service.invoke(c"getCharacteristic",[current])
+    let write_char = service.invoke(c"getCharacteristic",[target])
+    axis.put(c"shade",shade)
+    axis.put(c"service",service)
+    axis.put(c"read",read_char)
+    axis.put(c"write",write_char)
+    axis.set_n(c"kind",kind)
+    if kind == 1 { shade.put(c"lift",axis) }
+    if kind != 3 {
+        let c = shade.g(c"platform").g(c"C")
+        let motion = service.invoke(c"getCharacteristic",[c.g(c"PositionState")])
+        axis.put(c"motion",motion)
+        motion.send(c"onGet",[axis.cb("motion_get")])
+        axis.put(c"active",status_characteristic(service,c.g(c"StatusActive")))
+        axis.put(c"fault",status_characteristic(service,c.g(c"StatusFault")))
+    }
+    shade.g(c"axes").store(kind.to_u64(),axis)
+    read_char.send(c"onGet",[axis.cb("axis_get")])
+    write_char.send(c"onGet",[axis.cb("target_get")])
+    write_char.send(c"onSet",[axis.cb("axis_set")])
+}
+
+priv fn tilt(shade: J, service: J, model: i32, current: J, target: J) needs { Node } {
+    if shade.int(c"model") == model {
+        if model == 3 {
+            let props = shade.obj()
+            props.set_n(c"minValue",0)
+            let options: Vec<J> = [current,target]
+            for option in options {
+                let c = service.invoke(c"getCharacteristic",[option])
+                if c.int(c"value") < 0 { c.send(c"updateValue",[c.n(0)]) }
+                c.send(c"setProps",[props])
+            }
+        }
+        bind_axis(shade,service,3,current,target)
+    } else {
+        let options: Vec<J> = [current,target]
+        for option in options {
+            if service.invoke(c"testCharacteristic",[option]).yes() {
+                service.send(c"removeCharacteristic",[service.invoke(c"getCharacteristic",[option])])
+            }
+        }
+    }
+}
+
+// Timestamps are observable inputs to the switch policy. Updating either
+// invalidates all derived values, including pairs that share this shade.
+priv fn bind_clock(shade: J, key: str, get: str, set: str) needs { Node } {
+    let props = shade.obj()
+    props.put(c"get",shade.cb(get))
+    props.put(c"set",shade.cb(set))
+    shade.global().g(c"Object").send(c"defineProperty",[shade,shade.s(key),props])
+}
+
+priv fn change_clock(shade: J, key: std.ffi.CStr, value: J) needs { Node } {
+    shade.put(key,value)
+    shade.g(c"platform").put(c"readingEpoch",shade.obj())
+}
+
+priv fn bind_shade(p: J, acc: J) needs { Node } {
+    let ctx = acc.g(c"context")
+    let id = ctx.id(c"shadeId")
+    let c = p.g(c"C")
+    let wc = p.g(c"S").g(c"WindowCovering")
+    let top = acc.invoke(c"getServiceById",[wc,p.s("top")])
+    if !ctx.flag(c"shadeType") { ctx.set_n(c"shadeType",if top.has() { 2 } else { 1 }) }
+    let model = ctx.int(c"shadeType")
+    let bottom = acc.invoke(c"getServiceById",[wc,p.s("bottom")])
+    let legacy = bottom.has() && !bottom.invoke(c"testCharacteristic",[c.g(c"StatusFault")]).yes()
+    if !bottom.has() { bottom = acc.invoke(c"addService",[wc,acc.g(c"displayName"),p.s("bottom")]) }
+    let old = p.g(c"shades").lookup(id)
+    if old.has() {
+        old.set_b(c"present",false)
+        old.g(c"timer").cancel()
+    }
+    let shade = context(p)
+    shade.put(c"accessory",acc)
+    shade.put(c"axes",p.map())
+    shade.set_n(c"model",model)
+    shade.set_id(c"id",id)
+    shade.set_b(c"checkLegacy",legacy && p.int(c"radioMinutes") > 0)
+    bind_clock(shade,"lastRead","get_read","set_read")
+    bind_clock(shade,"lastRefresh","get_refresh","set_refresh")
+    shade.set_n(c"readAt",0)
+    shade.set_n(c"radioAt",0)
+    p.put(c"readingEpoch",p.obj())
+    p.g(c"shades").store(id,shade)
+    bind_axis(shade,bottom,1,c.g(c"CurrentPosition"),c.g(c"TargetPosition"))
+    if model == 2 {
+        if !top.has() { top = acc.invoke(c"addService",[wc,acc.g(c"displayName"),p.s("top")]) }
+        bind_axis(shade,top,2,c.g(c"CurrentPosition"),c.g(c"TargetPosition"))
+    } else if top.has() { acc.send(c"removeService",[top]) }
+    tilt(shade,bottom,3,c.g(c"CurrentHorizontalTiltAngle"),c.g(c"TargetHorizontalTiltAngle"))
+    tilt(shade,bottom,4,c.g(c"CurrentVerticalTiltAngle"),c.g(c"TargetVerticalTiltAngle"))
+    if ctx.flag(c"radioFault") { availability(shade,false) }
+}
+
+// Homebridge stores updateValue(error) silently. Publish an actual transition
+// for subscribers as well as failing every position read for this motor.
+priv fn availability(shade: J, ok: bool) needs { Node } {
+    let p = shade.g(c"platform")
+    if shade.g(c"invalid").same(p.b(!ok)) { return }
+    shade.set_b(c"invalid",!ok)
+    p.put(c"readingEpoch",p.obj())
+    for axis in shade.g(c"axes").items() {
+        if !ok {
+            let err = failure(p,false)
+            axis.g(c"read").send(c"updateValue",[err])
+            axis.g(c"write").send(c"updateValue",[err])
+            if axis.flag(c"motion") { axis.g(c"motion").send(c"updateValue",[err]) }
+        }
+        if axis.flag(c"active") {
+            axis.g(c"active").send(c"updateValue",[p.b(ok)])
+            axis.g(c"fault").send(c"updateValue",[p.n(if ok { 0 } else { 1 })])
+        }
+    }
+}
+
+// A hub cache entry cannot clear a confirmed radio failure, even on restart.
+priv fn radio_fault(shade: J, failed: bool) needs { Node } {
+    let acc = shade.g(c"accessory")
+    let ctx = acc.g(c"context")
+    if ctx.flag(c"radioFault") == failed { return }
+    ctx.set_b(c"radioFault",failed)
+    shade.g(c"platform").g(c"api").send(c"updatePlatformAccessories",[shade.array([acc])])
+}
+
+priv fn expire_readings(p: J) needs { Node } {
+    let now = p.now()
+    for shade in p.g(c"shades").items() {
+        if now - shade.g(c"readAt").long() > 90000 { availability(shade,false) }
+    }
+}
+
+priv fn axis_get(axis: J, key: std.ffi.CStr) -> J needs { Node } {
+    let shade = axis.g(c"shade")
+    let p = shade.g(c"platform")
+    if !shade.flag(c"present") || p.flag(c"stopped") { return p.raise(failure(p,false)) }
+    let now = p.now()
+    let d = read(Read { enabled: p.g(c"config").flag(c"refreshShades"),pending: shade.flag(c"pending"),
+        invalid: shade.flag(c"invalid"),age: now - shade.g(c"readAt").long(),radio_age: now - shade.g(c"radioAt").long() })
+    if d.refresh { schedule(shade,0,p.none(),0) }
+    if !d.available {
+        availability(shade,false)
+        return p.raise(failure(p,false))
+    }
+    axis.g(key).g(c"value")
+}
+
+priv fn update_value(characteristic: J, value: i32) needs { Node } {
+    let v = characteristic.n(value)
+    if characteristic.flag(c"statusCode") {
+        // The same number can be a new, verified reading after an outage.
+        characteristic.send(c"sendEventNotification",[v])
+    } else if !characteristic.g(c"value").same(v) {
+        characteristic.send(c"updateValue",[v])
+    }
+}
+
+priv fn apply_values(shade: J, result: Report, actual: bool) needs { Node } {
+    if !actual && shade.flag(c"invalid") { return }
+    for v in result.values {
+        let axis = if v.kind == 1 { shade.g(c"lift") } else { shade.g(c"axes").lookup(v.kind.to_u64()) }
+        if actual { update_value(axis.g(c"read"),v.value) }
+        update_value(axis.g(c"write"),v.value)
+        if v.kind != 3 { update_value(axis.g(c"motion"),v.direction) }
+    }
+    if actual {
+        change_clock(shade,c"readAt",shade.time(shade.now()))
+        availability(shade,true)
+        let id = shade.id(c"id")
+        if !result.matched { warn(shade.g(c"platform"),"Shade $id did not reach requested position") }
+    }
+}
+
+priv fn bulk_read(shade: J, row: J) -> bool needs { Node } {
+    if row.flag(c"timedOut") || row.flag(c"error") { return false }
+    let wire = std.json.decode<Positions>(row.g(c"positions").json()) catch { std.json.Bad { .. } => { return false } }
+    let .Some(axes) = axes_of(wire) else { return false }
+    let .Some(values) = report(Sample { model: shade.int(c"model"),axes,complete:true }) else { return false }
+    apply_values(shade,values,true)
+    true
+}
+
+priv fn model_for(p: J, row: J) -> i32 needs { Node } {
+    let config = p.g(c"config")
+    let choices: Vec<J> = [config.g(c"forceRollerShades"),config.g(c"forceTopBottomShades"),
+        config.g(c"forceHorizontalShades"),config.g(c"forceVerticalShades")]
+    let forced: i32 = 0
+    for i in 0..choices.len() {
+        if choices[i].has() && choices[i].g(c"includes").kind() == 7 && choices[i].invoke(c"includes",[row.g(c"id")]).yes() {
+            forced = i.to_i32() + 1
+            break
+        }
+    }
+    shade_type(Model { model:row.int(c"type"), forced })
+}
+
+priv fn inventory_ready(p: J, rows: J) needs { Node } {
+    if p.flag(c"stopped") { return }
+    let present: Set<u64> = Set.new()
+    for row in rows.list() {
+        let id = row.id(c"id")
+        present.insert(id)
+        let model = model_for(p,row)
+        let cached = p.g(c"shades").lookup(id)
+        if !cached.has() {
+            let .Some(name) = decode_name(row.g(c"name").text()) else { continue }
+            let ctx = p.obj()
+            ctx.set_id(c"shadeId",id)
+            ctx.set_n(c"shadeType",model)
+            add_accessory(p,p.s(name),p.s("$id"),ctx)
+        } else if !cached.flag(c"pending") && cached.int(c"model") != model {
+            let acc = cached.g(c"accessory")
+            acc.g(c"context").set_n(c"shadeType",model)
+            bind_shade(p,acc)
+            p.g(c"api").send(c"updatePlatformAccessories",[p.array([acc])])
+        }
+        let shade = p.g(c"shades").lookup(id)
+        shade.set_b(c"present",true)
+        if shade.flag(c"pending") { continue }
+        let verify = shade.flag(c"checkLegacy")
+        shade.set_b(c"checkLegacy",false)
+        if shade.g(c"accessory").g(c"context").flag(c"radioFault") {
+            availability(shade,false)
+            if p.int(c"radioMinutes") > 0 { schedule(shade,0,p.none(),0) }
+            continue
+        }
+        if !bulk_read(shade,row) {
+            availability(shade,false)
+            warn(p,"Invalid shade $id")
+        }
+        if verify { schedule(shade,0,p.none(),0) }
+    }
+    for shade in p.g(c"shades").items() {
+        if present.contains(shade.id(c"id")) { continue }
+        shade.set_b(c"present",false)
+        availability(shade,false)
+        shade.g(c"timer").cancel()
+        shade.put(c"pending",p.none())
+    }
+    publish_all(p)
+}
+
+// The pending object doubles as a generation token. A later move supersedes
+// queued and in-flight verification without cancelling another shade's read.
+priv fn schedule(shade: J, delay: i32, expected: J, attempt: i32) needs { Node } {
+    let p = shade.g(c"platform")
+    if p.flag(c"stopped") || !shade.flag(c"present") { return }
+    shade.g(c"timer").cancel()
+    let pending = context(p)
+    pending.put(c"shade",shade)
+    pending.set_n(c"attempt",attempt)
+    if expected.has() {
+        pending.put(c"values",expected.g(c"values"))
+        for key in [c"target",c"origin",c"resend",c"last",c"looks"] { pending.put(key,expected.g(key)) }
+    }
+    shade.put(c"pending",pending)
+    shade.put(c"timer",pending.later("radio_due",delay))
+}
+
+priv fn verify_target(p: J, target: Target, confirmed: bool) needs { Node } {
+    let shade = p.g(c"shades").lookup(target.id)
+    if !shade.flag(c"present") || p.flag(c"stopped") { return }
+    let expected = p.none()
+    if confirmed {
+        let previous: Vec<HomeAxis> = []
+        if shade.int(c"model") == 1 {
+            previous.push(HomeAxis { kind:1,value:shade.g(c"lift").g(c"read").int(c"value") })
+        } else {
+            for axis in shade.g(c"axes").items() {
+                previous.push(HomeAxis { kind:axis.int(c"kind"),value:axis.g(c"read").int(c"value") })
+            }
+        }
+        let sample = Sample { model:shade.int(c"model"),axes:target.axes.clone(),complete:false,previous }
+        if report(sample) is .Some(r) {
+            apply_values(shade,r,false)
+            expected = p.obj()
+            expected.set_s(c"values",std.json.encode(r.values))
+            for v in r.values { if v.kind == 1 { expected.set_n(c"target",v.value) } }
+        }
+    }
+    shade.set_b(c"uncertain",!expected.has())
+    schedule(shade,p.int(c"verifyMs"),expected,0)
+}
+
+// The hub acknowledges a new target for a moving motor, but the motor only
+// stops. Until its position settles, treat an accepted roller as moving.
+priv fn redirected(p: J, target: Target) -> bool needs { Node } {
+    let shade = p.g(c"shades").lookup(target.id)
+    let previous = shade.g(c"pending").g(c"target")
+    if shade.int(c"model") != 1 || previous.kind() != 3 || target.axes.len() != 1 { return false }
+    let value = home_value(1,target.axes[0])
+    value > previous.num() + 1 || value < previous.num() - 1
+}
+
+// Keep the requested target while the motor travels, and publish where it is.
+// Returns false when this reading is final.
+priv fn still_moving(task: J, result: Report) -> bool needs { Node } {
+    let shade = task.g(c"shade")
+    let p = task.g(c"platform")
+    if shade.int(c"model") != 1 || !task.flag(c"values") || result.matched { return false }
+    let value = result.values[0].value
+    let last = task.g(c"last")
+    let looks = task.int(c"looks")
+    let look = Look { value,last:if last.kind() == 3 { .Some(last.num()) } else { .None },looks }
+    let moving = travelling(look)
+    if !moving && !task.flag(c"resend") { return false }
+    update_value(shade.g(c"lift").g(c"read"),value)
+    let now = shade.time(shade.now())
+    change_clock(shade,c"readAt",now)
+    change_clock(shade,c"radioAt",now)
+    shade.set_b(c"uncertain",false)
+    availability(shade,true)
+    radio_fault(shade,false)
+    let next = p.obj()
+    for key in [c"values",c"target",c"origin",c"resend"] { next.put(key,task.g(key)) }
+    if moving {
+        next.set_n(c"last",value)
+        next.set_n(c"looks",looks + 1)
+        schedule(shade,p.int(c"settleMs"),next,0)
+    } else {
+        // It stopped short after changing direction. Send its target once more.
+        let command = task.g(c"resend")
+        next.put(c"resend",p.none())
+        schedule(shade,p.int(c"verifyMs"),next,0)
+        let id = shade.id(c"id")
+        info_log(p,"Shade $id stopped at $value%. Sending its target again")
+        let again = context(p)
+        again.set_id(c"id",id)
+        again.put(c"move",command)
+        again.set_b(c"last",true)
+        repeat_command(again,task.g(c"origin"))
+    }
+    publish_all(p)
+    true
+}
+
+priv fn current_read(task: J) -> bool needs { Node } {
+    !task.g(c"platform").flag(c"stopped") && task.g(c"shade").flag(c"present") && task.g(c"shade").g(c"pending").same(task)
+}
+
+priv fn radio_due(task: J) needs { Node } {
+    if !current_read(task) { return }
+    let p = task.g(c"platform")
+    let deadline = p.time(p.now() + Timings {}.refresh_timeout.to_i64())
+    let job = enqueue(p.g(c"hub"),task.cb("radio_start"),deadline,false)
+    job.send(c"then",[task.cb("radio_ready"),task.cb("radio_failed")])
+}
+
+priv fn radio_start(task: J, deadline: J) -> J needs { Node } {
+    if !current_read(task) { return resolved(task) }
+    let hub = task.g(c"platform").g(c"hub")
+    let sent = exchange(hub,"refresh",task.g(c"shade").id(c"id"),[],deadline)
+    sent.invoke(c"then",[task.cb("radio_ok"),task.cb("radio_error")])
+}
+
+priv fn quiet_time(task: J, data: J, ok: bool) -> J needs { Node } {
+    let pause = task.promise()
+    pause.put(c"reply",data)
+    pause.set_b(c"ok",ok)
+    let _ = pause.later("unpause",task.g(c"platform").g(c"hub").int(c"radioGapMs"))
+    pause.g(c"promise")
+}
+
+priv fn read_reply(reply: J, id: u64, refresh: bool, requested: Vec<Axis>) -> Option<Vec<Axis>> needs { Node } {
+    let value = reply.g(c"shade")
+    if !value.has() || value.flag(c"error") { return .None }
+    let shade = std.json.decode<ShadeResponse>(value.json()) catch { std.json.Bad { .. } => { return .None } }
+    readback(Readback { id, refresh, requested:requested.clone(),shade })
+}
+
+priv fn radio_ready(task: J, reply: J) needs { Node } {
+    if !current_read(task) { return }
+    let shade = task.g(c"shade")
+    let id = shade.id(c"id")
+    let expected = std.json.decode<Vec<HomeAxis>>(task.g(c"values").text()) ?? []
+    if read_reply(reply,id,true,[]) is .Some(axes) {
+        if report(Sample { model:shade.int(c"model"),axes,complete:true,expected }) is .Some(r) {
+            if still_moving(task,r) { return }
+            apply_values(shade,r,true)
+            radio_fault(shade,false)
+            change_clock(shade,c"radioAt",shade.time(shade.now()))
+            shade.set_b(c"uncertain",false)
+            shade.put(c"pending",shade.none())
+            publish_all(task.g(c"platform"))
+            return
+        }
+    }
+    radio_failed(task)
+}
+
+priv fn radio_failed(task: J) needs { Node } {
+    if !current_read(task) { return }
+    let shade = task.g(c"shade")
+    let p = task.g(c"platform")
+    let id = shade.id(c"id")
+    let attempt = task.int(c"attempt")
+    let next = retry(Attempt { count:attempt.to_u32(),moved:task.flag(c"values") })
+    if !next.invalidate {
+        warn(p,"Retrying position read for shade $id")
+        schedule(shade,p.int(if attempt == 0 { c"retryMs" } else { c"settleMs" }),task,next.next.to_i32())
+        return
+    }
+    warn(p,"Cannot verify shade $id")
+    availability(shade,false)
+    radio_fault(shade,true)
+    schedule(shade,next.delay,p.none(),next.next.to_i32())
+    publish_all(p)
+}

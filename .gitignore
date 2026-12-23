@@ -1,0 +1,19 @@
+# Dependencies and build products
+node_modules/
+out/
+.blood/
+*.node
+*.a
+*.tgz
+.DS_Store
+
+# Local Homebridge settings, pairing data and logs
+.env
+.env.*
+.npmrc
+config.json
+powerview-scene-switch.json
+persist/
+accessories/
+backups/
+*.log

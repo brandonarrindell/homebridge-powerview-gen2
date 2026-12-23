@@ -1,0 +1,282 @@
+namespace powerview
+
+priv fn failure(p: J, timeout: bool) -> J needs { Node } {
+    let hap = p.g(c"api").g(c"hap")
+    let codes = hap.g(c"HAPStatus")
+    let code = if timeout { codes.g(c"OPERATION_TIMED_OUT") } else { codes.g(c"SERVICE_COMMUNICATION_FAILURE") }
+    hap.g(c"HapStatusError").make([code])
+}
+
+priv fn warn(p: J, text: str) needs { Node } {
+    p.g(c"log").send(c"warn", [p.s(text)])
+}
+
+priv fn info_log(p: J, text: str) needs { Node } {
+    let _ = p.g(c"log").apply(p, [p.s(text)])
+}
+
+priv fn context(p: J) -> J needs { Node } {
+    let holder = p.obj()
+    holder.put(c"platform", p)
+    holder
+}
+
+priv fn load_pairs(p: J) -> bool needs { Node } {
+    let cfg = p.g(c"config").g(c"sceneSwitch")
+    if cfg.kind() == 0 {
+        let dir = p.g(c"api").g(c"user").invoke(c"storagePath", []).text()
+        let path = p.s("$dir/powerview-scene-switch.json")
+        let fs = p.builtin("node:fs")
+        let file = fs.invoke(c"readFileSync", [path,p.s("utf8")])
+        // Only an absent file means unpaired. I/O errors must preserve the
+        // user's cached switch until a successful read can resolve it.
+        if file.h == 0 { return p.take_error().g(c"code").text() == "ENOENT" }
+        cfg = p.parse(file.text())
+        if cfg.h == 0 { return false }
+    }
+    if !cfg.has() { return true }
+    if !p.global().g(c"Array").invoke(c"isArray", [cfg]).yes() { cfg = p.array([cfg]) }
+    let settings = std.json.decode<Vec<Pair>>(cfg.json()) catch { std.json.Bad { .. } => { return false } }
+    if !unique_pairs(settings) { return false }
+    for option in settings {
+        let pair = context(p)
+        pair.set_s(c"spec", std.json.encode(option))
+        pair.set_s(c"name", option.name.trim())
+        pair.set_id(c"up", option.up)
+        pair.set_id(c"down", option.down)
+        let key = p.s("powerview-pair:${option.up}:${option.down}")
+        pair.put(c"key", key)
+        pair.bind_method(c"refreshIfDue", "pair_refresh")
+        p.g(c"pairs").send(c"set", [key, pair])
+        if !p.flag(c"pair") { p.put(c"pair", pair) }
+    }
+    true
+}
+
+priv fn construct(p: J, log: J, config: J, api: J) -> J needs { Node } {
+    let t = Timings {}
+    p.put(c"api", api)
+    p.put(c"config", config)
+    p.put(c"log", log)
+    p.put(c"C", api.g(c"hap").g(c"Characteristic"))
+    p.put(c"S", api.g(c"hap").g(c"Service"))
+    p.put(c"shades", p.map())
+    p.put(c"pairs", p.map())
+    p.put(c"scenes", p.map())
+    p.put(c"switches", p.map())
+    p.put(c"oldPairs", p.arr())
+    p.put(c"commands", p.obj())
+    p.g(c"commands").put(c"batches", p.map())
+    p.set_n(c"verifyMs", t.verify)
+    p.set_n(c"retryMs", t.retry)
+    p.set_n(c"settleMs", t.settle)
+    let minutes = config.g(c"radioRefreshMinutes")
+    let interval: i32 = std.json.decode<i32>(minutes.json()) ?? 15
+    p.set_n(c"radioMinutes", if interval >= 0 && interval <= 1440 { interval } else { 15 })
+    if minutes.has() && !minutes.same(p.g(c"radioMinutes")) {
+        warn(p, "Invalid radioRefreshMinutes. Using 15 minutes.")
+    }
+    if !load_pairs(p) {
+        p.set_b(c"invalidPair", true)
+        warn(p, "Invalid PowerView switch settings. Cached accessories retained.")
+    }
+    let host = if config.flag(c"host") { config.g(c"host").text() } else { "powerview-hub.local" }
+    let hub = make_hub(p, host)
+    if hub.h == 0 { return hub }
+    p.put(c"hub", hub)
+    p.bind_method(c"configureAccessory", "restore")
+    p.bind_method(c"start", "start")
+    p.bind_method(c"readShades", "poll")
+    p.bind_method(c"discoverScenes", "discover")
+    api.send(c"on", [p.s("didFinishLaunching"), p.cb("start")])
+    api.send(c"on", [p.s("shutdown"), p.cb("stop")])
+    p
+}
+
+priv fn add_accessory(p: J, name: J, key: J, ctx: J) needs { Node } {
+    let api = p.g(c"api")
+    let uuid = api.g(c"hap").g(c"uuid").invoke(c"generate", [key])
+    let acc = api.g(c"platformAccessory").make([name, uuid])
+    acc.put(c"context", ctx)
+    restore(p, acc)
+    api.send(c"registerPlatformAccessories", [p.s("homebridge-powerview-gen2"),p.s("PowerView"),p.array([acc])])
+}
+
+priv fn retire(p: J, list: J) needs { Node } {
+    p.g(c"api").send(c"unregisterPlatformAccessories", [p.s("homebridge-powerview-gen2"),p.s("PowerView"),list])
+}
+
+priv fn rename_switch(p: J, acc: J, name: J) needs { Node } {
+    if acc.g(c"displayName").same(name) { return }
+    acc.send(c"updateDisplayName", [name])
+    acc.invoke(c"getService", [p.g(c"S").g(c"Switch")]).send(c"updateCharacteristic", [p.g(c"C").g(c"Name"),name])
+    p.g(c"api").send(c"updatePlatformAccessories", [p.array([acc])])
+}
+
+priv fn restore(p: J, acc: J) needs { Node } {
+    let ctx = acc.g(c"context")
+    if !ctx.flag(c"scenePair") && !ctx.flag(c"sceneId") {
+        bind_shade(p,acc)
+        return
+    }
+    let service_type = p.g(c"S").g(c"Switch")
+    let service = acc.invoke(c"getService",[service_type])
+    if !service.has() { service = acc.invoke(c"addService",[service_type, acc.g(c"displayName")]) }
+    let on = service.invoke(c"getCharacteristic",[p.g(c"C").g(c"On")])
+    if ctx.flag(c"scenePair") {
+        let pair = p.g(c"pairs").get(ctx.g(c"scenePair"))
+        if !pair.has() {
+            on.send(c"onGet", [p.cb("unavailable")])
+            on.send(c"onSet", [p.cb("unavailable")])
+            p.g(c"oldPairs").send(c"push", [acc])
+            return
+        }
+        pair.put(c"accessory", acc)
+        pair.put(c"on", on)
+        rename_switch(p, acc, pair.g(c"name"))
+        // This is the hottest HomeKit read. Use its own callback tag to
+        // avoid encoding and decoding an event name on every request.
+        on.send(c"onGet", [pair.fn_handle(4).invoke(c"bind",[pair,pair.wrap(pair.dispatcher)])])
+        on.send(c"onSet", [pair.cb("pair_set")])
+        publish(pair)
+    } else {
+        let button = context(p)
+        button.put(c"id", ctx.g(c"sceneId"))
+        button.put(c"on", on)
+        p.g(c"switches").store(button.id(c"id"), acc)
+        on.send(c"updateValue", [p.b(false)])
+        on.send(c"onGet", [button.cb("button_get")])
+        on.send(c"onSet", [button.cb("button_set")])
+    }
+}
+
+priv fn scene_at(scenes: J, id: u64) -> Option<Scene> needs { Node } {
+    let encoded = scenes.lookup(id)
+    if !encoded.has() { return .None }
+    let scene = std.json.decode<Scene>(encoded.text()) catch { std.json.Bad { .. } => { return .None } }
+    .Some(scene)
+}
+
+priv fn pair_state(pair: J, scenes: J, requested: bool, write: Option<bool>, publishing: bool) -> Status needs { Node } {
+    let p = pair.g(c"platform")
+    let spec = std.json.decode<Pair>(pair.g(c"spec").text()) catch { std.json.Bad { .. } => { return Status {} } }
+    let now = p.now()
+    let readings: Vec<Reading> = []
+    let interval = std.num.min(p.g(c"radioMinutes").long(),5) * 60000
+    let next = now + 90001
+    for id in spec.ids {
+        let shade = p.g(c"shades").lookup(id)
+        if !shade.flag(c"present") { return Status {} }
+        let value = shade.g(c"lift").g(c"read").g(c"value")
+        let pending = shade.g(c"pending")
+        let target = pending.g(c"target")
+        let read_at = shade.g(c"readAt").long()
+        let radio_at = shade.g(c"radioAt").long()
+        // A read stops being fresh after 90 seconds. A due radio refresh
+        // also requires the full policy, except while already verifying.
+        if !target.has() { next = std.num.min(next,read_at + 90001) }
+        if interval > 0 && !pending.has() { next = std.num.min(next,radio_at + interval) }
+        readings.push(Reading {
+            id, present: true, roller: shade.int(c"model") == 1,
+            position: if value.kind() == 3 { .Some(value.num()) } else { .None },
+            target: if target.kind() == 3 { .Some(target.num()) } else { .None },
+            pending: pending.has(), invalid: shade.flag(c"invalid"), uncertain: shade.flag(c"uncertain"),
+            age: now - read_at, radio_age: now - radio_at,
+        })
+    }
+    if publishing {
+        pair.set_time(c"reviewAt",next)
+        pair.put(c"epoch",p.g(c"readingEpoch"))
+    }
+    status(Switch { up: scene_at(scenes,spec.up), down: scene_at(scenes,spec.down), pair: spec,
+        readings, requested, write, radio_minutes: p.g(c"radioMinutes").long() })
+}
+
+priv fn publish(pair: J) needs { Node } {
+    let on = pair.g(c"on")
+    if !on.has() { return }
+    let p = pair.g(c"platform")
+    let state = pair_state(pair,p.g(c"scenes"),false,.None,true)
+    pair.put(c"published",p.none())
+    if state.on is .Some(v) {
+        pair.set_b(c"published",v)
+        if on.flag(c"statusCode") { on.send(c"sendEventNotification",[p.b(v)]) }
+        else if !on.g(c"value").same(p.b(v)) { on.send(c"updateValue",[p.b(v)]) }
+    } else { on.send(c"updateValue",[failure(p,false)]) }
+}
+
+priv fn publish_all(p: J) needs { Node } {
+    if !p.flag(c"stopped") { for pair in p.g(c"pairs").items() { publish(pair) } }
+}
+
+priv fn refresh_pair(pair: J, requested: bool) -> J needs { Node } {
+    let p = pair.g(c"platform")
+    if requested {
+        if p.flag(c"stopped") { return p.raise(failure(p,false)) }
+        let value = pair.g(c"published")
+        if value.has() && pair.g(c"epoch").same(p.g(c"readingEpoch"))
+            && p.now() < pair.g(c"reviewAt").long() { return value }
+    }
+    let state = pair_state(pair,p.g(c"scenes"),requested,.None,false)
+    if pair.flag(c"on") && !p.flag(c"stopped") {
+        for id in state.refresh { schedule(p.g(c"shades").lookup(id),0,p.none(),0) }
+    }
+    if state.on is .Some(v) { return p.b(v) }
+    if requested { return p.raise(failure(p,false)) }
+    p.none()
+}
+
+priv fn scene_map(p: J, catalog: Vec<Scene>) -> J needs { Node } {
+    let result = p.map()
+    for scene in catalog { result.store(scene.id, p.s(std.json.encode(scene))) }
+    result
+}
+
+priv fn apply_catalog(p: J, catalog: Vec<Scene>, heads: J, members: J) needs { Node } {
+    let scenes = scene_map(p,catalog)
+    let cached: Vec<u64> = []
+    for acc in p.g(c"switches").items() { cached.push(acc.g(c"context").id(c"sceneId")) }
+    let pairs: Vec<PairState> = []
+    for pair in p.g(c"pairs").items() {
+        pairs.push(PairState { up: pair.id(c"up"), down: pair.id(c"down"), valid: pair_state(pair,scenes,false,.None,false).valid })
+    }
+    let previous: Option<Vec<u64>> = .Some(std.json.decode<Vec<u64>>(p.g(c"previous").text()) ?? [])
+    if !p.flag(c"previous") { previous = .None }
+    let ids: Vec<u64> = []
+    for s in catalog { ids.push(s.id) }
+    let changes = accessories(InventoryState { scenes: catalog.clone(), previous, cached, pairs, invalid_config: p.flag(c"invalidPair") })
+    // Publish the verified map and both matching inputs together, before
+    // calling any Homebridge lifecycle hooks.
+    p.put(c"scenes",scenes)
+    p.put(c"catalogHeads",heads)
+    p.put(c"catalogMembers",members)
+    for pair in p.g(c"pairs").items() {
+        if changes.bind.contains(pair.id(c"up")) {
+            if !pair.flag(c"accessory") {
+                let ctx = p.obj()
+                ctx.put(c"scenePair",pair.g(c"key"))
+                add_accessory(p,pair.g(c"name"),pair.g(c"key"),ctx)
+            }
+        } else { warn(p,"Scene switch unavailable. Check preset targets and members.") }
+        publish(pair)
+        let _ = refresh_pair(pair,false)
+    }
+    if changes.retire_old_pairs && p.g(c"oldPairs").len() > 0 {
+        retire(p,p.g(c"oldPairs"))
+        p.put(c"oldPairs",p.arr())
+    }
+    for s in catalog {
+        if !changes.buttons.contains(s.id) { continue }
+        let acc = p.g(c"switches").lookup(s.id)
+        if acc.has() { rename_switch(p,acc,p.s(s.name)) } else {
+            let ctx = p.obj()
+            ctx.set_id(c"sceneId",s.id)
+            add_accessory(p,p.s(s.name),p.s("powerview-scene:${s.id}"),ctx)
+        }
+    }
+    for id in changes.retire {
+        retire(p,p.array([p.g(c"switches").lookup(id)]))
+        p.g(c"switches").send(c"delete",[p.key(id)])
+    }
+    p.set_s(c"previous",std.json.encode(ids))
+}

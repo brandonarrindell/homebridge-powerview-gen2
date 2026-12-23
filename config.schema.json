@@ -1,0 +1,135 @@
+{
+  "pluginAlias": "PowerView",
+  "pluginType": "platform",
+  "singular": true,
+  "schema": {
+    "type": "object",
+    "required": [
+      "name"
+    ],
+    "properties": {
+      "name": {
+        "title": "Name",
+        "type": "string",
+        "default": "PowerView"
+      },
+      "host": {
+        "title": "Hub address",
+        "type": "string",
+        "placeholder": "powerview-hub.local",
+        "description": "IP address or hostname of the PowerView hub. Leave empty to use powerview-hub.local."
+      },
+      "sceneSwitch": {
+        "title": "Scene switches",
+        "description": "Combine an open scene and a close scene into one On/Off switch. Homebridge logs the shade and scene IDs when the plugin starts.",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "name",
+            "openSceneId",
+            "closeSceneId",
+            "shadeIds"
+          ],
+          "properties": {
+            "name": {
+              "title": "Switch name",
+              "type": "string",
+              "minLength": 1,
+              "placeholder": "Office Blinds"
+            },
+            "openSceneId": {
+              "title": "Open scene ID",
+              "type": "integer",
+              "minimum": 1
+            },
+            "closeSceneId": {
+              "title": "Close scene ID",
+              "type": "integer",
+              "minimum": 1
+            },
+            "shadeIds": {
+              "title": "Shade IDs",
+              "description": "Every shade in both scenes.",
+              "type": "array",
+              "minItems": 2,
+              "uniqueItems": true,
+              "items": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        }
+      },
+      "radioRefreshMinutes": {
+        "title": "Minutes between position checks",
+        "description": "How often to ask the shades in scene switches for their position. 0 turns these checks off.",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 1440,
+        "default": 15
+      },
+      "refreshShades": {
+        "title": "Check positions when Home opens",
+        "description": "Asks each shade directly, at most once a minute. Uses more shade battery.",
+        "type": "boolean",
+        "default": false
+      },
+      "forceRollerShades": {
+        "title": "Treat as roller shades",
+        "description": "Shade IDs. Only needed if a shade shows the wrong controls.",
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "forceTopBottomShades": {
+        "title": "Treat as top-down/bottom-up shades",
+        "description": "Shade IDs.",
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "forceHorizontalShades": {
+        "title": "Treat as shades with horizontal vanes",
+        "description": "Shade IDs.",
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "forceVerticalShades": {
+        "title": "Treat as shades with vertical vanes",
+        "description": "Shade IDs.",
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  },
+  "layout": [
+    "host",
+    "sceneSwitch",
+    {
+      "type": "fieldset",
+      "title": "Advanced",
+      "expandable": true,
+      "expanded": false,
+      "items": [
+        "radioRefreshMinutes",
+        "refreshShades",
+        "forceRollerShades",
+        "forceTopBottomShades",
+        "forceHorizontalShades",
+        "forceVerticalShades"
+      ]
+    }
+  ]
+}

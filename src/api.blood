@@ -1,0 +1,28 @@
+namespace powerview
+
+priv fn dispatch(op: str, input: [u8]) -> str fails { std.json.Bad } {
+    match op {
+        "model" => std.json.encode(shade_type(std.json.decode_bytes<Model>(input)?)),
+        "raw" => std.json.encode(raw_value(std.json.decode_bytes<SetPoint>(input)?)),
+        "report" => std.json.encode(report(std.json.decode_bytes<Sample>(input)?)),
+        "timings" => std.json.encode(Timings {}),
+        "read" => std.json.encode(read(std.json.decode_bytes<Read>(input)?)),
+        "retry" => std.json.encode(retry(std.json.decode_bytes<Attempt>(input)?)),
+        "accessories" => std.json.encode(accessories(std.json.decode_bytes<InventoryState>(input)?)),
+        "positions" => std.json.encode(axes_of(std.json.decode_bytes<Positions>(input)?)),
+        "request" => std.json.encode(request(std.json.decode_bytes<Operation>(input)?)),
+        "name" => std.json.encode(decode_name(std.json.decode_bytes<str>(input)?)),
+        "inventory" => {
+            let list: Inventory = std.json.decode_bytes(input)?
+            std.json.encode(same_ids(list.ids, list.expected))
+        }
+        "discover" => std.json.encode(discover(std.json.decode_bytes<Catalog>(input)?)),
+        "ack" => std.json.encode(acknowledged(std.json.decode_bytes<Acknowledgement>(input)?)),
+        "readback" => std.json.encode(readback(std.json.decode_bytes<Readback>(input)?)),
+        "plan" => std.json.encode(plan(std.json.decode_bytes<Batch>(input)?)),
+        "unchanged" => std.json.encode(unchanged(std.json.decode_bytes<Check>(input)?)),
+        "configured" => std.json.encode(unique_pairs(std.json.decode_bytes<Vec<Pair>>(input)?)),
+        "status" => std.json.encode(status(std.json.decode_bytes<Switch>(input)?)),
+        _ => "",
+    }
+}

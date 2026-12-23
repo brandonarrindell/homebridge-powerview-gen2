@@ -1,0 +1,100 @@
+namespace powerview
+
+// These four type IDs are persisted in Homebridge accessory contexts.
+// 1 = roller, 2 = top/bottom, 3 = horizontal vanes, 4 = vertical vanes.
+@derive(std.Json, Copy)
+priv struct Model { model: i32, forced: i32 }
+
+priv fn shade_type(m: Model) -> i32 {
+    if m.forced >= 1 && m.forced <= 4 { return m.forced }
+    match m.model {
+        8 => 2,
+        18 | 23 => 3,
+        16 => 4,
+        _ => 1,
+    }
+}
+
+@derive(std.Json, Copy)
+priv struct SetPoint { model: i32, kind: i32, value: i32 }
+
+priv fn supports(model: i32, kind: i32) -> bool {
+    kind == 1 || (kind == 2 && model == 2) || (kind == 3 && (model == 3 || model == 4))
+}
+
+/// Round nonnegative ratios to nearest, with exact halves rounding up.
+priv fn scale(value: i32, source: i32, target: i32) -> i32 {
+    (value * target + source / 2) / source
+}
+
+priv fn raw_value(s: SetPoint) -> Option<i32> {
+    if !supports(s.model, s.kind) { return .None }
+    if s.kind != 3 {
+        if s.value < 0 || s.value > 100 { return .None }
+        return .Some(scale(s.value, 100, 65535))
+    }
+    if s.value > 90 || s.value < -90 { return .None }
+    if s.model == 4 { return .Some(scale(90 - s.value, 180, 65535)) }
+    if s.value < 0 { return .None }
+    .Some(scale(s.value, 90, 32767))
+}
+
+priv fn home_value(model: i32, axis: Axis) -> i32 {
+    if axis.kind != 3 { return scale(axis.raw, 65535, 100) }
+    if model == 4 { return 90 - scale(axis.raw, 65535, 180) }
+    std.num.min(90, scale(axis.raw, 32767, 90))
+}
+
+@derive(std.Json, Copy)
+priv struct HomeAxis { kind: i32, value: i32, direction: i32 = 2 }
+
+@derive(std.Json)
+priv struct Sample {
+    model: i32,
+    axes: Vec<Axis>,
+    complete: bool,
+    previous: Vec<HomeAxis> = [],
+    expected: Vec<HomeAxis> = [],
+}
+
+@derive(std.Json)
+priv struct Report { values: Vec<HomeAxis> = [], matched: bool = true }
+
+/// HomeKit uses 0 for decreasing, 1 for increasing and 2 for stopped.
+/// A tilt-only reading implies a closed lift. A lift-only reading resets
+/// the tilt. Independent rails require two readings but permit partial writes.
+priv fn report(sample: Sample) -> Option<Report> {
+    let result = Report {}
+    for axis in sample.axes {
+        if !valid_axis(axis) { return .None }
+        if !supports(sample.model, axis.kind) { continue }
+        result.values.push(HomeAxis { kind: axis.kind, value: home_value(sample.model, axis) })
+    }
+    if result.values.len() == 1 && supports(sample.model, 3) {
+        let missing = if result.values[0].kind == 3 { 1 } else { 3 }
+        result.values.push(HomeAxis { kind: missing, value: 0 })
+    }
+    for k in 1..4 {
+        let kind = k.to_i32()
+        if !supports(sample.model, kind) { continue }
+        let found = false
+        for i in 0..result.values.len() {
+            if result.values[i].kind != kind { continue }
+            if found { return .None }
+            found = true
+            let value = result.values[i].value
+            for prior in sample.previous {
+                if prior.kind == kind && prior.value != value {
+                    result.values[i].direction = if value > prior.value { 1 } else { 0 }
+                }
+            }
+            for goal in sample.expected {
+                if goal.kind == kind && (goal.value > value + 1 || goal.value < value - 1) {
+                    result.matched = false
+                }
+            }
+        }
+        if sample.complete && !found { return .None }
+    }
+    .Some(result)
+}

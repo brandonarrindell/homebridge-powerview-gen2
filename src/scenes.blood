@@ -1,0 +1,183 @@
+namespace powerview
+
+@derive(std.Json, Copy)
+priv struct Write { id: u64, kind: i32, raw: i32, value: i32 }
+
+@derive(std.Json)
+priv struct Batch { writes: Vec<Write>, scenes: Vec<Scene>, rollers: Vec<u64> }
+
+@derive(std.Json)
+priv struct Plan { targets: Vec<Target>, scene: Option<u64> = .None }
+
+/// Rails are independent. Lift and vane writes are alternatives; HomeKit can
+/// send the zero for the inactive one in either order.
+priv fn merge_axis(mut axes: Vec<Axis>, write: Write) {
+    for i in 0..axes.len() {
+        let kind = axes[i].kind
+        if kind == write.kind || (kind != 2 && write.kind != 2) {
+            if kind == write.kind || write.value != 0 {
+                axes[i] = Axis { kind: write.kind, raw: write.raw }
+            }
+            return
+        }
+    }
+    axes.push(Axis { kind: write.kind, raw: write.raw })
+}
+
+priv fn same_targets(a: Vec<Target>, b: Vec<Target>) -> bool {
+    if a.len() != b.len() { return false }
+    for target in a {
+        let exists = for other in b {
+            if other.id != target.id { continue }
+            if target.axes.len() != other.axes.len() { return false }
+            for axis in target.axes {
+                if !other.axes.contains(axis) { return false }
+            }
+            break true
+        } else { false }
+        if !exists { return false }
+    }
+    true
+}
+
+/// Each batch belongs to one HomeKit connection. Only an unambiguous exact
+/// match on raw lift targets is a native group command.
+priv fn plan(batch: Batch) -> Option<Plan> {
+    let result = Plan { targets: [] }
+    let index: Map<u64, u64> = Map.new()
+    let group = batch.writes.len() > 1
+    for write in batch.writes {
+        if !valid_id(write.id) || !valid_axis(Axis { kind: write.kind, raw: write.raw }) { return .None }
+        if !batch.rollers.contains(write.id) || write.kind != 1 { group = false }
+        if index.lookup(write.id) is .Some(i) {
+            group = false
+            merge_axis(mut result.targets[i].axes, write)
+        } else {
+            index.insert(write.id, result.targets.len())
+            result.targets.push(Target { id: write.id, axes: [Axis { kind: write.kind, raw: write.raw }] })
+        }
+    }
+    if group {
+        for scene in batch.scenes {
+            if same_targets(result.targets, scene.targets) {
+                if result.scene.is_some() {
+                    result.scene = .None
+                    break
+                }
+                result.scene = .Some(scene.id)
+            }
+        }
+    }
+    .Some(result)
+}
+
+@derive(std.Json)
+priv struct Check { selected: Scene, fresh: Scene, known: Vec<u64> }
+
+priv fn unchanged(check: Check) -> bool {
+    if check.selected.id != check.fresh.id || check.selected.name != check.fresh.name { return false }
+    if check.fresh.targets.is_empty() { return false }
+    for t in check.fresh.targets {
+        if !check.known.contains(t.id) { return false }
+    }
+    same_targets(check.selected.targets, check.fresh.targets)
+}
+
+@derive(std.Json)
+priv struct Pair {
+    name: str,
+    @std.Json(rename: "openSceneId") up: u64,
+    @std.Json(rename: "closeSceneId") down: u64,
+    @std.Json(rename: "shadeIds") ids: Vec<u64>,
+}
+
+priv fn configured(pair: Pair) -> bool {
+    !pair.name.trim().is_empty() && valid_id(pair.up) && valid_id(pair.down)
+        && pair.up != pair.down && pair.ids.len() >= 2 && same_ids(pair.ids, pair.ids)
+}
+
+/// A scene ID has one meaning across the whole platform. Multiple rooms
+/// may share shades, but must not assign one scene to two different switches.
+priv fn unique_pairs(pairs: Vec<Pair>) -> bool {
+    let used: Set<u64> = Set.new()
+    for pair in pairs {
+        if !configured(pair) || used.contains(pair.up) || used.contains(pair.down) { return false }
+        used.insert(pair.up)
+        used.insert(pair.down)
+    }
+    true
+}
+
+@derive(std.Json, Copy)
+priv struct Reading {
+    id: u64,
+    roller: bool,
+    present: bool,
+    position: Option<i32> = .None,
+    target: Option<i32> = .None,
+    invalid: bool = false,
+    uncertain: bool = false,
+    pending: bool = false,
+    age: i64 = 0,
+    radio_age: i64 = 0,
+}
+
+@derive(std.Json)
+priv struct Switch {
+    pair: Pair,
+    up: Option<Scene> = .None,
+    down: Option<Scene> = .None,
+    readings: Vec<Reading>,
+    requested: bool = false,
+    radio_minutes: i64 = 15,
+    write: Option<bool> = .None,
+}
+
+@derive(std.Json)
+priv struct Status {
+    valid: bool = false,
+    on: Option<bool> = .None,
+    command: Option<u64> = .None,
+    refresh: Vec<u64> = [],
+}
+
+priv fn preset(scene: Scene, scene_id: u64, ids: Vec<u64>, opening: bool) -> bool {
+    if scene.id != scene_id { return false }
+    let members: Vec<u64> = []
+    for t in scene.targets {
+        members.push(t.id)
+        if t.axes.len() != 1 || t.axes[0].kind != 1 { return false }
+        if !valid_axis(t.axes[0]) || (t.axes[0].raw > 0) != opening { return false }
+    }
+    same_ids(members, ids)
+}
+
+/// Unknown positions can never establish that all blinds are closed. A
+/// confirmed target takes precedence while its motor is still travelling.
+priv fn status(s: Switch) -> Status {
+    let .Some(up) = s.up else { return Status {} }
+    let .Some(down) = s.down else { return Status {} }
+    if !configured(s.pair) || !preset(up, s.pair.up, s.pair.ids, true)
+        || !preset(down, s.pair.down, s.pair.ids, false) { return Status {} }
+    let result = Status { valid: true }
+    let any_open = false
+    let unknown = false
+    let seen: Vec<u64> = []
+    let minutes = if s.radio_minutes >= 0 && s.radio_minutes <= 1440 { s.radio_minutes } else { 15 }
+    let interval = if s.requested { std.num.min(minutes, 5) * 60000 } else { minutes * 60000 }
+    for r in s.readings {
+        if !r.present || !r.roller { return Status {} }
+        seen.push(r.id)
+        if interval > 0 && !r.pending && r.radio_age >= interval { result.refresh.push(r.id) }
+        let value = r.target ?? (r.position ?? -1)
+        if value < 0 || value > 100 || (r.target.is_none() && (r.invalid || r.uncertain || r.age > 90000)) {
+            unknown = true
+        } else if value > 0 {
+            any_open = true
+        }
+    }
+    if !same_ids(seen, s.pair.ids) { return Status {} }
+    if any_open || !unknown { result.on = .Some(any_open) }
+    if s.write is .Some(on) { result.command = .Some(if on { s.pair.up } else { s.pair.down }) }
+    result
+}
