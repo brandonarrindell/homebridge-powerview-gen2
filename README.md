@@ -6,7 +6,7 @@ Requires a PowerView Gen 2 hub on your local network. This is an unofficial plug
 
 ## Installation
 
-Linux x64 (glibc) · Homebridge 2.6+ (2.x) · Node.js 26.5+ (26.x)
+Linux x64 (glibc 2.34+) · Homebridge 2.6+ (2.x) · Node.js 26.5+ (26.x)
 
 Search for `homebridge-powerview-gen2` under **Plugins** in Homebridge and select **Install**.
 
