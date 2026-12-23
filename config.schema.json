@@ -1,4 +1,5 @@
 {
+  "customUi": true,
   "pluginAlias": "PowerView",
   "pluginType": "platform",
   "singular": true,

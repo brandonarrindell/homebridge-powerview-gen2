@@ -1,6 +1,6 @@
 # Development
 
-Use Node.js 26.5 or later in the 26.x series, [Blood](https://blood-lang.org/) 0.0.19 and Clang. Linux x64 builds also require GCC. The plugin is written in Blood and compiled to a native Node-API module. JavaScript is used only in the tests.
+Use Node.js 26.5 or later in the 26.x series, [Blood](https://blood-lang.org/) 0.0.19 and Clang. Linux x64 builds also require GCC. The plugin is written in Blood and compiled to a native Node-API module. JavaScript is used for the settings screen and the tests.
 
 ```sh
 npm ci --ignore-scripts
@@ -9,10 +9,23 @@ npm test
 
 The tests run the plugin inside Homebridge against a simulated hub. They never contact a real one.
 
+## Homebridge UI tests
+
+The browser tests run Homebridge UI with temporary storage, a local npm registry and a simulated hub.
+
+```sh
+npm ci --prefix test/ui --ignore-scripts
+npm --prefix test/ui exec -- playwright install chromium
+npm run test:ui
+```
+
+To use an existing Chromium installation, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to its executable.
+
 ## Source
 
 - `src/protocol.blood`, `scenes.blood`, `shades.blood` and `policy.blood` hold the hub protocol and decisions. They have no side effects.
 - `src/node.blood` wraps Node-API. The remaining files connect Homebridge, timers and HTTP requests.
+- `homebridge-ui/` is the settings screen. Its server only reads from the hub and uses the compiled plugin to decode the replies.
 
 One request runs at a time. Commands go ahead of position checks. A failed movement is never retried. Only an acknowledged change of target for a moving shade is sent again.
 

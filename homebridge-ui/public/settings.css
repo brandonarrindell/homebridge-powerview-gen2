@@ -1,0 +1,42 @@
+/* Homebridge injects its type, button styles, and current theme into this dialog. */
+#powerview {
+  --line: color-mix(in srgb, currentColor 15%, transparent);
+  --muted: color-mix(in srgb, currentColor 72%, transparent);
+  padding: .15rem .25rem 1rem;
+  line-height: 1.45;
+}
+#powerview [hidden] { display: none !important; }
+#powerview h2 { font-size: 1.12rem; font-weight: 650; letter-spacing: -.02em; margin: 1.1rem 0 0; }
+#powerview p { margin: .35rem 0 .85rem; text-wrap: pretty; }
+#powerview label { margin: 0; font-weight: 550; }
+#powerview .hint, #powerview small { color: var(--muted); font-size: .875rem; }
+#powerview small { display: block; margin-top: .1rem; font-weight: 400; }
+#powerview .notice { margin: 0 0 .95rem; padding: .65rem .85rem; background: #e7961817; border-left: 3px solid #e79618; }
+#powerview .empty { padding: .85rem 1rem; border: 1px solid var(--line); border-radius: .5rem; }
+#powerview #loading { text-align: center; padding: 2.25rem 0; }
+#powerview .line { display: flex; gap: .65rem; align-items: center; justify-content: space-between; }
+#powerview .line .btn { margin: 0; }
+#powerview .status { padding-bottom: .5rem; border-bottom: 1px solid var(--line); font-size: .875rem; flex-wrap: wrap; }
+#powerview .status > span { display: flex; gap: 1rem; }
+#powerview .linked { align-items: center; gap: .6rem !important; }
+#powerview .linked > span:first-child { width: .5rem; height: .5rem; background: #17ac80; border-radius: 50%; box-shadow: 0 0 0 .2rem #17ac8021; margin-left: .25rem; flex-shrink: 0; }
+#powerview .btn-link { text-transform: none; letter-spacing: normal; font-weight: 500; line-height: 1.5; padding: .4rem 0; margin: 0; }
+#powerview .form-control { min-width: 0; margin: 0; font-size: 1rem; }
+#powerview .room { padding: .85rem 0; border-top: 1px solid var(--line); }
+#powerview .pick { display: flex; align-items: flex-start; gap: .8rem; cursor: pointer; }
+#powerview .pick > span { overflow-wrap: anywhere; min-width: 0; }
+#powerview input[type=checkbox] { width: 1.15rem; height: 1.15rem; flex-shrink: 0; margin: .15rem .1rem 0; cursor: pointer; accent-color: var(--bs-primary, #6366cc); }
+#powerview .options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem; margin: .75rem 0 .15rem 2.15rem; }
+#powerview .options label { font-size: .85rem; color: var(--muted); font-weight: 500; }
+#powerview .options .form-control { margin-top: .2rem; }
+#powerview details { border-top: 1px solid var(--line); padding: .7rem 0; }
+#powerview summary { cursor: pointer; font-weight: 550; }
+#powerview details > :not(summary) { margin-top: .6rem; }
+#powerview .field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(8rem, 14rem); gap: 1rem; align-items: center; padding: .35rem 0; }
+#powerview .field label { overflow-wrap: anywhere; }
+#powerview [aria-invalid=true] { border-color: #d95a54; }
+#powerview .btn:focus-visible, #powerview input:focus-visible, #powerview select:focus-visible, #powerview summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+@media (max-width: 480px) {
+  #powerview .options { grid-template-columns: 1fr; margin-left: 0; }
+  #powerview .field { grid-template-columns: 1fr; gap: .25rem; }
+}

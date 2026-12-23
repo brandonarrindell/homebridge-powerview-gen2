@@ -39,9 +39,12 @@ test('package only ships the native plugin, settings form, README and licenses f
   assert.deepEqual(manifest.os, [process.platform]);
   assert.deepEqual(manifest.cpu, [process.arch]);
   assert.equal(manifest.main, './powerview.node');
-  assert.deepEqual(Object.keys(manifest.dependencies || {}), []);
-  assert.deepEqual(fs.readdirSync(dir, { recursive: true }).filter(p => !p.startsWith('licenses')).sort(),
-    ['README.md', 'config.schema.json', 'package.json', 'powerview.node']);
+  assert.deepEqual(Object.keys(manifest.dependencies), manifest.bundleDependencies);
+  assert.equal(manifest.scripts, undefined);
+  assert.deepEqual(fs.readdirSync(dir, { recursive: true }).filter(p => !/^(licenses|node_modules)/.test(p)).sort(),
+    ['README.md', 'config.schema.json', 'homebridge-ui', 'homebridge-ui/hub.js', 'homebridge-ui/public',
+      'homebridge-ui/public/index.html', 'homebridge-ui/public/settings.css', 'homebridge-ui/public/settings.js',
+      'homebridge-ui/server.js', 'package.json', 'powerview.node']);
 });
 
 test('Homebridge loads the addon, reads the private settings file and restores the same switch', async t => {

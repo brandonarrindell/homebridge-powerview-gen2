@@ -1,0 +1,58 @@
+<link rel="stylesheet" href="settings.css">
+<main id="powerview">
+  <div class="notice" id="notice" role="alert" hidden></div>
+  <div id="loading" role="status"><span class="spinner-border spinner-border-sm" aria-hidden="true"></span> Looking for your PowerView hub…</div>
+
+  <form id="locate" hidden autocomplete="off">
+    <label for="host">Hub address</label>
+    <p class="hint" id="host-help">Find the IP address in the PowerView app or your router's device list.</p>
+    <div class="line">
+      <input id="host" class="form-control" type="text" spellcheck="false" autocapitalize="off" placeholder="192.168.1.20" aria-describedby="host-help">
+      <button class="btn btn-primary" type="submit">Connect</button>
+    </div>
+    <button class="btn btn-link" type="button" id="search">Search the network again</button>
+  </form>
+
+  <section id="settings" hidden>
+    <div class="line status">
+      <span class="linked"><span aria-hidden="true"></span><span id="summary"></span></span>
+      <span>
+        <button class="btn btn-link" type="button" id="change">Change hub</button>
+        <button class="btn btn-link" type="button" id="refresh">Refresh</button>
+      </span>
+    </div>
+
+    <h2>Room switches</h2>
+    <p class="hint" id="intro">Turn an open scene and a close scene into one On/Off switch. Your other shades and scenes appear in Apple Home automatically.</p>
+    <div id="rows"></div>
+    <p class="empty" id="empty" hidden>No matching scenes yet. In the PowerView app, make one scene that opens a group of roller shades and one that closes the same shades. Then select Refresh.</p>
+    <p id="validation" class="hint" role="status" hidden></p>
+
+    <details id="types">
+      <summary>Shade types</summary>
+      <p class="hint">Change a type only if a shade has the wrong controls in Apple Home.</p>
+      <div id="shades"></div>
+    </details>
+    <details id="advanced">
+      <summary>Position checks</summary>
+      <div class="field">
+        <label for="minutes">Minutes between checks</label>
+        <input id="minutes" class="form-control" type="number" min="0" max="1440" step="1" inputmode="numeric" aria-describedby="minutes-help">
+      </div>
+      <p class="hint" id="minutes-help">Catches changes made with a remote, for shades in room switches. Checks use shade battery. Enter 0 to turn them off.</p>
+      <label class="pick"><input type="checkbox" id="live"> <span>Also check when Apple Home opens<small>Each shade at most once a minute. Uses more battery.</small></span></label>
+    </details>
+  </section>
+
+  <template id="row">
+    <div class="room">
+      <label class="pick"><input type="checkbox"><span><strong></strong><small></small></span></label>
+      <div class="options">
+        <label>Switch name <input type="text" class="form-control name" autocomplete="off" maxlength="64"></label>
+        <label>On runs <select class="form-select form-control on"></select></label>
+        <label>Off runs <select class="form-select form-control off"></select></label>
+      </div>
+    </div>
+  </template>
+</main>
+<script src="settings.js"></script>

@@ -22,7 +22,8 @@
   "scripts": {
     "build": "sh scripts/build.sh",
     "test": "sh scripts/check.sh && npm run build && node --test --test-timeout=60000 test/*.test.js",
-    "package": "sh scripts/package.sh"
+    "package": "sh scripts/package.sh",
+    "test:ui": "npm run package && npm --prefix test/ui test"
   },
   "main": "./powerview.node",
   "engines": {
@@ -32,9 +33,16 @@
   "files": [
     "powerview.node",
     "config.schema.json",
+    "homebridge-ui",
     "licenses"
   ],
   "devDependencies": {
     "homebridge": "2.6.0"
-  }
+  },
+  "dependencies": {
+    "@homebridge/plugin-ui-utils": "2.3.1"
+  },
+  "bundleDependencies": [
+    "@homebridge/plugin-ui-utils"
+  ]
 }

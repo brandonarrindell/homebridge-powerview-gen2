@@ -62,11 +62,19 @@ jobs:
       - name: Install Homebridge for the tests
         run: npm ci --ignore-scripts --no-audit --no-fund
 
+      - name: Install UI test dependencies
+        run: npm ci --prefix test/ui --ignore-scripts --no-audit --no-fund
+
       - name: Build once and test the Linux package
         run: |
           sh scripts/check.sh
           npm run package
           node --test --test-timeout=60000 test/*.test.js
+
+      - name: Test installation and settings in Homebridge UI
+        run: |
+          chrome=$(command -v google-chrome)
+          PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="$chrome" npm --prefix test/ui test
 
       - name: Check the release archive
         id: archive

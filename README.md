@@ -12,18 +12,15 @@ Search for `homebridge-powerview-gen2` under **Plugins** in Homebridge and selec
 
 ## Configuration
 
-Enter your hub's IP address, or leave it empty to use `powerview-hub.local`. Save and restart Homebridge. Your shades and scenes appear automatically.
+Open the plugin's settings. It finds your hub on the network, or asks for its IP address. Select **Save** and restart Homebridge, then pair the **PowerView** bridge in Apple Home. Your shades and scenes appear automatically.
 
 Roller, top-down/bottom-up, horizontal vane and vertical vane shades are supported. Only roller shades have been tested on real hardware.
 
 ### One switch for a whole room
 
-Each scene appears as a button. You can combine an open scene and a close scene into a single On/Off switch that also shows whether any of its shades are open.
+Each scene appears as a button. Under **Room switches**, you can turn an open scene and a close scene into a single On/Off switch that also shows whether any of its shades are open. Tick a group of shades, name the switch and choose its scenes.
 
-1. Restart Homebridge and find the shade and scene IDs in its log.
-2. Add a **Scene switch** with the two scene IDs and the ID of every shade in them.
-
-Both scenes must contain the same roller shades. The open scene can use partly open positions. The close scene must close every shade. A scene can belong to only one switch.
+A group appears when the hub has both an open scene and a close scene for exactly the same roller shades. The open scene can use partly open positions. The close scene must close every shade.
 
 ## How it behaves
 
@@ -32,4 +29,4 @@ Both scenes must contain the same roller shades. The open scene can use partly o
 - **Real positions:** 25 seconds after a command, the plugin asks the shade where it is and keeps checking while it moves.
 - **Problems:** if a shade repeatedly fails to answer, Home shows it as not responding until it answers again.
 
-Changes made with a remote can take up to 15 minutes to appear, or longer for shades that aren't in a scene switch. Position checks use the shades' batteries. You can change how often they run under **Advanced**.
+Changes made with a remote can take up to 15 minutes to appear, or longer for shades that aren't in a room switch. Position checks use the shades' batteries. You can change how often they run under **Position checks**.
