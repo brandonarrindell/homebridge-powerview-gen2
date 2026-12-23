@@ -10,7 +10,7 @@ Set these up in the PowerView app first:
 
 1. Connect the hub to the same network as Homebridge.
 2. Add your shades and check that each one opens and closes from the app.
-3. Create any scenes you want in Apple Home. Each scene becomes a button.
+3. Create the scenes you want to use. Each one appears in Apple Home as a button.
 
 To control a room with one On/Off switch, create **two scenes for the same shades**:
 
