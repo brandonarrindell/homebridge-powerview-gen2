@@ -1,6 +1,8 @@
 <link rel="stylesheet" href="settings.css">
 <main id="powerview">
   <div class="notice" id="notice" role="alert" hidden></div>
+  <div class="notice good" id="success" role="status" hidden></div>
+  <div class="notice calm" id="returning" role="status" hidden></div>
   <div id="loading" role="status"><span class="spinner-border spinner-border-sm" aria-hidden="true"></span> Looking for your PowerView hub…</div>
 
   <form id="locate" hidden autocomplete="off">
@@ -22,10 +24,16 @@
       </span>
     </div>
 
-    <h2>Room switches</h2>
-    <p class="hint" id="intro">Turn an open scene and a close scene into one On/Off switch. Your other shades and scenes appear in Apple Home automatically.</p>
-    <div id="rows"></div>
-    <p class="empty" id="empty" hidden>No matching scenes yet. In the PowerView app, make one scene that opens a group of roller shades and one that closes the same shades. Then select Refresh.</p>
+    <div class="line heading">
+      <h2>Room switches</h2>
+      <button class="btn btn-primary" type="button" id="new">New switch</button>
+    </div>
+    <p class="hint">One On/Off switch that opens and closes a group of shades together. Single shades and other scenes appear in Apple Home automatically.</p>
+    <div id="made"></div>
+    <div id="found" hidden>
+      <h3>From your PowerView scenes</h3>
+      <div id="rows"></div>
+    </div>
     <p id="validation" class="hint" role="status" hidden></p>
 
     <details id="types">
@@ -44,6 +52,50 @@
     </details>
   </section>
 
+  <form id="wizard" hidden autocomplete="off" novalidate>
+    <h2 id="wizard-title" tabindex="-1"></h2>
+    <ol class="steps" id="steps">
+      <li>Shades</li><li>Positions</li><li>Name</li>
+    </ol>
+
+    <div data-step="1">
+      <p class="hint">Choose the shades that open and close together.</p>
+      <div id="rooms"></div>
+    </div>
+
+    <div data-step="2">
+      <p class="hint">Set how far each shade opens when the switch is on. Off always closes them fully.</p>
+      <div class="presets">
+        <button class="btn btn-link" type="button" id="all-open">Open all fully</button>
+        <button class="btn btn-link" type="button" id="as-now">Use current positions</button>
+      </div>
+      <div id="positions"></div>
+    </div>
+
+    <div data-step="3">
+      <label for="name">Switch name</label>
+      <input id="name" class="form-control" type="text" maxlength="40" aria-describedby="name-help">
+      <p class="hint" id="name-help"></p>
+      <dl class="review">
+        <dt>On</dt><dd id="review-on"></dd>
+        <dt>Off</dt><dd id="review-off"></dd>
+      </dl>
+      <div class="notice" id="moving" hidden></div>
+    </div>
+
+    <p id="wizard-problem" class="problem" role="status"></p>
+    <div class="line actions">
+      <button class="btn btn-link" type="button" id="back">Cancel</button>
+      <button class="btn btn-primary" type="submit" id="next">Continue</button>
+    </div>
+  </form>
+
+  <div id="saving" hidden>
+    <h2 id="saving-title"></h2>
+    <progress id="bar" max="1" value="0" aria-labelledby="saving-title"></progress>
+    <p class="hint" id="saving-step" role="status"></p>
+  </div>
+
   <template id="row">
     <div class="room">
       <label class="pick"><input type="checkbox"><span><strong></strong><small></small></span></label>
@@ -52,6 +104,31 @@
         <label>On runs <select class="form-select form-control on"></select></label>
         <label>Off runs <select class="form-select form-control off"></select></label>
       </div>
+    </div>
+  </template>
+  <template id="card">
+    <div class="room card-row">
+      <div class="line">
+        <span class="about"><strong></strong><small></small></span>
+        <span class="buttons">
+          <button class="btn btn-link edit" type="button">Edit</button>
+          <button class="btn btn-link delete" type="button">Delete</button>
+        </span>
+      </div>
+      <p class="problem" hidden></p>
+      <div class="confirm" role="group" hidden>
+        <p>Delete this switch and its two scenes from the hub?</p>
+        <button class="btn btn-danger yes" type="button">Delete switch</button>
+        <button class="btn btn-link no" type="button">Keep it</button>
+      </div>
+    </div>
+  </template>
+  <template id="slider">
+    <div class="position">
+      <span class="window" aria-hidden="true"><span></span></span>
+      <label></label>
+      <input type="range" min="1" max="100" step="1">
+      <output></output>
     </div>
   </template>
 </main>

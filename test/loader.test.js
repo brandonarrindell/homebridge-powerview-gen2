@@ -108,7 +108,7 @@ test('the settings form matches the platform and its options are accepted', asyn
   assert.equal(schema.pluginAlias, 'PowerView');
   assert.equal(schema.pluginType, 'platform');
   const { properties } = schema.schema;
-  const pair = { name: 'Office', openSceneId: 2, closeSceneId: 1, shadeIds: [11, 22] };
+  const pair = { name: 'Office', openSceneId: 2, closeSceneId: 1, shadeIds: [11, 22], createdScenes: true };
   assert.deepEqual(Object.keys(properties.sceneSwitch.items.properties), Object.keys(pair));
   const config = { host: '127.0.0.1:1', sceneSwitch: [pair], radioRefreshMinutes: properties.radioRefreshMinutes.default,
     refreshShades: true, forceRollerShades: [], forceTopBottomShades: [], forceHorizontalShades: [], forceVerticalShades: [] };

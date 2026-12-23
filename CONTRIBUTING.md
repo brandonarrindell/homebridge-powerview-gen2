@@ -25,7 +25,14 @@ To use an existing Chromium installation, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PA
 
 - `src/protocol.blood`, `scenes.blood`, `shades.blood` and `policy.blood` hold the hub protocol and decisions. They have no side effects.
 - `src/node.blood` wraps Node-API. The remaining files connect Homebridge, timers and HTTP requests.
-- `homebridge-ui/` is the settings screen. Its server only reads from the hub and uses the compiled plugin to decode the replies.
+- `homebridge-ui/` is the settings screen. `hub.js` talks to the hub and uses the compiled plugin to decode the replies. `server.js` creates, edits and deletes room switches.
+
+The settings screen follows these rules:
+
+- It never runs a scene. Requesting `scenes?sceneId=` would.
+- It only changes or deletes scenes that it created and that still have the names it gave them.
+- The hub moves a shade when the shade is saved in a scene. The server records each position first and returns the shade afterwards, even if the dialog closes.
+- If creating a switch fails, or the dialog closes before the switch is saved, its new scenes are deleted.
 
 One request runs at a time. Commands go ahead of position checks. A failed movement is never retried. Only an acknowledged change of target for a moving shade is sent again.
 

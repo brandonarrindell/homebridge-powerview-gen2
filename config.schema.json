@@ -59,6 +59,11 @@
                 "type": "integer",
                 "minimum": 1
               }
+            },
+            "createdScenes": {
+              "title": "Scenes were created by the setup screen",
+              "description": "Lets the setup screen edit and delete them.",
+              "type": "boolean"
             }
           }
         }

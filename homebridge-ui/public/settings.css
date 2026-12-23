@@ -6,13 +6,13 @@
   line-height: 1.45;
 }
 #powerview [hidden] { display: none !important; }
-#powerview h2 { font-size: 1.12rem; font-weight: 650; letter-spacing: -.02em; margin: 1.1rem 0 0; }
+#powerview h2 { font-size: 1.12rem; font-weight: 650; letter-spacing: -.02em; margin: 0; }
 #powerview p { margin: .35rem 0 .85rem; text-wrap: pretty; }
 #powerview label { margin: 0; font-weight: 550; }
+#powerview strong { font-weight: 650; }
 #powerview .hint, #powerview small { color: var(--muted); font-size: .875rem; }
 #powerview small { display: block; margin-top: .1rem; font-weight: 400; }
 #powerview .notice { margin: 0 0 .95rem; padding: .65rem .85rem; background: #e7961817; border-left: 3px solid #e79618; }
-#powerview .empty { padding: .85rem 1rem; border: 1px solid var(--line); border-radius: .5rem; }
 #powerview #loading { text-align: center; padding: 2.25rem 0; }
 #powerview .line { display: flex; gap: .65rem; align-items: center; justify-content: space-between; }
 #powerview .line .btn { margin: 0; }
@@ -25,7 +25,7 @@
 #powerview .room { padding: .85rem 0; border-top: 1px solid var(--line); }
 #powerview .pick { display: flex; align-items: flex-start; gap: .8rem; cursor: pointer; }
 #powerview .pick > span { overflow-wrap: anywhere; min-width: 0; }
-#powerview input[type=checkbox] { width: 1.15rem; height: 1.15rem; flex-shrink: 0; margin: .15rem .1rem 0; cursor: pointer; accent-color: var(--bs-primary, #6366cc); }
+#powerview input[type=checkbox] { width: 1.15rem; height: 1.15rem; flex-shrink: 0; margin: .15rem .1rem 0; cursor: pointer; accent-color: var(--accent, #6366cc); }
 #powerview .options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem; margin: .75rem 0 .15rem 2.15rem; }
 #powerview .options label { font-size: .85rem; color: var(--muted); font-weight: 500; }
 #powerview .options .form-control { margin-top: .2rem; }
@@ -36,7 +36,46 @@
 #powerview .field label { overflow-wrap: anywhere; }
 #powerview [aria-invalid=true] { border-color: #d95a54; }
 #powerview .btn:focus-visible, #powerview input:focus-visible, #powerview select:focus-visible, #powerview summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+#powerview h3 { font-size: .95rem; font-weight: 600; margin: 1.1rem 0 .6rem; }
+#powerview .heading { margin-top: 1rem; }
+#powerview .notice.good { background: #17ac8017; border-left-color: #17ac80; }
+#powerview .notice.calm { background: color-mix(in srgb, currentColor 6%, transparent); border-left-color: var(--muted); }
+#powerview .problem { color: #c5443d; font-size: .9rem; }
+#powerview .problem:empty { display: none; }
+#powerview .about { min-width: 0; overflow-wrap: anywhere; }
+#powerview .buttons { display: flex; gap: 1rem; flex-shrink: 0; }
+#powerview .confirm { margin-top: .6rem; padding: .75rem .9rem; border: 1px solid var(--line); border-radius: .5rem; }
+#powerview .confirm .btn { margin: 0 1rem 0 0; }
+
+#powerview #wizard h2 { outline: none; }
+#powerview [data-step] > .form-control { margin-top: .35rem; }
+#powerview .steps { list-style: none; display: flex; gap: .5rem; padding: 0; margin: .8rem 0 1rem; counter-reset: step; }
+#powerview .steps li { flex: 1; padding-top: .45rem; border-top: 3px solid var(--line); font-size: .85rem; color: var(--muted); counter-increment: step; }
+#powerview .steps li::before { content: counter(step) ". "; }
+#powerview .steps li.past, #powerview .steps li[aria-current] { border-color: var(--accent, #6366cc); }
+#powerview .steps li[aria-current] { color: inherit; font-weight: 600; }
+#powerview fieldset { border: 0; border-top: 1px solid var(--line); margin: 0; padding: .7rem 0; min-width: 0; }
+#powerview fieldset .pick { padding: .4rem 0; }
+#powerview fieldset .pick.all { font-weight: 650; }
+#powerview fieldset .pick:not(.all) { margin-left: 2.15rem; font-weight: 500; }
+#powerview .pick:has(input:disabled) { opacity: .6; cursor: default; }
+#powerview .presets { display: flex; flex-wrap: wrap; gap: 0 1.25rem; margin-bottom: .4rem; }
+#powerview .position { display: grid; grid-template-columns: 2.4rem minmax(0, 1fr) minmax(0, 1.4fr) 3.2rem; gap: .9rem; align-items: center; padding: .6rem 0; border-top: 1px solid var(--line); }
+#powerview .position label { overflow-wrap: anywhere; }
+#powerview .position input { width: 100%; margin: 0; height: 2rem; cursor: pointer; accent-color: var(--accent, #6366cc); }
+#powerview .position output { text-align: right; font-variant-numeric: tabular-nums; }
+#powerview .window { display: block; width: 2.4rem; height: 2.4rem; border: 2px solid var(--muted); border-radius: .25rem; overflow: hidden; background: #8ecbf533; }
+#powerview .window > span { display: block; background: color-mix(in srgb, currentColor 45%, transparent); border-bottom: 2px solid var(--muted); transition: height .12s; }
+#powerview .review { margin: .4rem 0 1rem; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .4rem 1rem; }
+#powerview .review dt { font-weight: 600; }
+#powerview .review dd { margin: 0; overflow-wrap: anywhere; }
+#powerview .actions { margin-top: 1rem; padding-top: .9rem; border-top: 1px solid var(--line); }
+#powerview #saving { padding: 2rem 0; text-align: center; }
+#powerview progress { width: min(24rem, 100%); height: .55rem; margin: 1rem 0 .3rem; accent-color: var(--accent, #6366cc); }
+@media (prefers-reduced-motion: reduce) { #powerview .window > span { transition: none; } }
 @media (max-width: 480px) {
   #powerview .options { grid-template-columns: 1fr; margin-left: 0; }
   #powerview .field { grid-template-columns: 1fr; gap: .25rem; }
+  #powerview .position { grid-template-columns: 2.4rem minmax(0, 1fr) 3.2rem; gap: .3rem .8rem; }
+  #powerview .position input { grid-column: 1 / -1; grid-row: 2; }
 }
