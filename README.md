@@ -1,51 +1,82 @@
 # PowerView Gen 2 for Homebridge
 
-Control your PowerView shades and scenes with Apple Home and Siri.
+Control PowerView shades and scenes with Apple Home and Siri. Group roller shades with a [room switch](#create-a-room-switch).
 
-Requires a PowerView Gen 2 hub on your local network. This is an unofficial plugin and is not affiliated with Hunter Douglas.
+This plugin is unofficial and has no affiliation with Hunter Douglas.
 
-## Before you start
+## Requirements
 
-Set these up in the PowerView app first:
+- PowerView Gen 2 hub on the same local network as Homebridge
+- Linux x64 with glibc 2.34 or later
+- Homebridge 2.x, version 2.6 or later
+- Node.js 26.x, version 26.5 or later
 
-1. Connect the hub to the same network as Homebridge.
-2. Add your shades and check that each one opens and closes from the app.
-3. Create the scenes you want to use. Each one appears in Apple Home as a button.
+**Tested on real hardware** — Roller shades only.
 
-To control a room with one On/Off switch, create **two scenes for the same shades**:
+**Supported but untested** — Top-down/bottom-up shades and shades with horizontal or vertical vanes.
 
-| Scene | Example | Shade positions |
-| --- | --- | --- |
-| Open | Open Living Room | Every shade at least partly open |
-| Close | Close Living Room | Every shade fully closed |
+## Add your shades to Apple Home
 
-- Include exactly the same shades in both scenes. If one is missing from either scene, the switch isn't offered.
-- Use two or more roller shades. Other shade types can't be part of a room switch.
-- Fully close every shade in the close scene. Even 1% open doesn't count as closed.
+1. In the PowerView app, add your shades to the hub.
+2. Check that each shade opens and closes in the app.
+3. In Homebridge, open **Plugins**.
+4. Search for `homebridge-powerview-gen2`.
+5. Select **Install**.
+6. Open the **PowerView Gen 2** settings.
+7. If the plugin cannot find the hub, enter its IP address under **Hub address**. Select **Connect**.
+8. When you see **Hub connected**, select **Save**.
+9. Restart Homebridge.
+10. In Apple Home, pair the **PowerView** bridge.
 
-## Installation
+Your shades appear automatically. Each PowerView scene appears as a button.
 
-Linux x64 (glibc 2.34+) · Homebridge 2.6+ (2.x) · Node.js 26.5+ (26.x)
+## Create a room switch
 
-Search for `homebridge-powerview-gen2` under **Plugins** in Homebridge and select **Install**.
+**On** opens each shade to its set position. **Off** closes all selected shades fully. The switch shows **On** if any of them are open.
 
-## Configuration
+The plugin creates two scenes on the hub. You can also [use your own scenes](#use-your-own-scenes). The plugin never changes or deletes scenes you made.
 
-Open the plugin's settings. It finds your hub on the network, or asks for its IP address. Select **Save** and restart Homebridge, then pair the **PowerView** bridge in Apple Home. Your shades and scenes appear automatically.
+1. In the plugin settings, select **New switch** under **Room switches**.
+2. Select at least two roller shades.
+3. Select **Continue**.
+4. Under **Positions**, use each slider to set how far the shade opens.
 
-Roller, top-down/bottom-up, horizontal vane and vertical vane shades are supported. Only roller shades have been tested on real hardware.
+   ![Position sliders set Office Left to 40% open and Den Door to 75% open.](docs/images/positions.png)
 
-### One switch for a whole room
+5. Select **Continue**.
+6. Enter the switch name.
+7. Check the **On** and **Off** positions.
 
-Each scene appears as a button. Under **Room switches**, you can turn an open scene and a close scene into a single On/Off switch that also shows whether any of its shades are open. Tick a group of shades, name the switch and choose its scenes.
+   > **The shades move while the hub saves their positions.** They then return to their previous positions. This can take a few minutes.
 
-If a room is missing, check its scenes against [Before you start](#before-you-start), then select **Refresh**.
+   ![Movie Time opens two shades to 40% and 75%. Off closes both.](docs/images/review.png)
 
-## How it behaves
+8. Select **Create switch**.
+9. Wait for the shades to return.
+10. Restart Homebridge.
 
-- **Group commands:** when Home moves several roller shades to positions that exactly match a scene, the plugin runs that scene so they move together.
-- **Quick presses:** PowerView motors stop when they get a new target while moving. The plugin sends the new target again so the shade continues to it. Presses that are still waiting are replaced by the latest one.
-- **Real positions:** 25 seconds after a command, the plugin asks the shade where it is and keeps checking while it moves.
-- **Problems:** if a shade repeatedly fails to answer, Home shows it as not responding until it answers again.
+### Edit or delete a room switch
 
-Changes made with a remote can take up to 15 minutes to appear, or longer for shades that aren't in a room switch. Position checks use the shades' batteries. You can change how often they run under **Position checks**.
+- **Edit** moves only the shades whose positions you change.
+- **Delete** removes the switch and its two scenes. The plugin keeps any scene you renamed in the PowerView app.
+
+Restart Homebridge after you edit or delete a switch.
+
+![Edit and Delete appear beside Movie Time. The Den switch uses existing scenes.](docs/images/room-switches.png)
+
+## Use your own scenes
+
+Use two scenes with exactly the same roller shades. Each scene needs at least two shades. One scene must open each shade at least partway. The other must close every shade fully.
+
+1. Under **From your PowerView scenes**, select the group of shades.
+2. Enter the switch name.
+3. Under **On runs**, select the open scene.
+4. Under **Off runs**, select the close scene.
+5. Select **Save**.
+6. Restart Homebridge.
+
+## Position checks
+
+Changes you make with a remote can take up to 15 minutes to appear in Apple Home. For shades outside a room switch, this can take longer.
+
+Each check uses power from the shade’s battery. To change the interval for room switches, open **Position checks**.

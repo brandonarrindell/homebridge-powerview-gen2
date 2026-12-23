@@ -110,7 +110,7 @@ export async function start() {
       await delay(100);
     }
     browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
-    const context = await browser.newContext({ viewport: { width: 1100, height: 830 }, locale: 'en-US' });
+    const context = await browser.newContext({ viewport: { width: 1100, height: 830 }, locale: 'en-US', deviceScaleFactor: process.env.SCREENSHOTS ? 2 : 1 });
     await context.route('**/*', route => {
       const url = new URL(route.request().url());
       if (url.origin === origin) return route.continue();
