@@ -3,6 +3,7 @@ namespace powerview
 @derive(std.Json, Copy)
 priv struct Timings {
     write: i32 = 7500,
+    turn: i32 = 2000,
     batch: i32 = 180,
     request: i32 = 5000,
     radio: i32 = 8000,

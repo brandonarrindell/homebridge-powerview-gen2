@@ -180,6 +180,7 @@ priv fn route(j: J, event: str, a: J, b: J, c: J) -> J needs { Node } {
             if !j.g(c"platform").flag(c"stopped") && !j.flag(c"running") { j.g(c"on").send(c"updateValue",[j.b(false)]) }
         }
         "flush" => flush(j.g(c"platform"),j.g(c"connection")),
+        "answer" => answer(j),
         "repeat_start" => { return repeat_start(j,a) }
         "send_shade" => { return send_shade(j,a) }
         "check_ack" => { return check_ack(j,a) }

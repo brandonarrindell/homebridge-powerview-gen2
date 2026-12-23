@@ -83,6 +83,7 @@ priv fn flush(p: J, connection: J) needs { Node } {
         if waiting.flag(c"move") && replaceable(waiting) && p.g(c"shades").lookup(target.id).int(c"model") == 1 {
             waiting.put(c"move",task.g(c"move"))
             for writer in writers.list() { waiting.g(c"writers").send(c"push",[writer]) }
+            answer_by(waiting,batch.g(c"deadline"))
             continue
         }
         issue(task,batch.g(c"deadline"))
@@ -108,6 +109,7 @@ priv fn switch_set(owner: J, value: J, connection: J, paired: bool) -> J needs {
         running.set_id(c"id",id)
         running.put(c"selected",scene)
         running.g(c"writers").send(c"push",[waiting])
+        answer_by(running,p.time(p.now() + Timings {}.write.to_i64()))
         return waiting.g(c"promise")
     }
     let task = context(p)
@@ -154,8 +156,7 @@ priv fn repeat_command(task: J, origin: J) needs { Node } {
     task.put(c"writers",p.arr())
     task.set_time(c"started",task.now())
     let deadline = p.time(p.now() + Timings {}.write.to_i64())
-    let operation = enqueue(p.g(c"hub"),task.cb("repeat_start"),deadline,true)
-    operation.send(c"then",[task.cb("accepted"),task.cb("unconfirmed")])
+    dispatch_command(task,"repeat_start",deadline)
 }
 
 priv fn repeat_start(task: J, deadline: J) -> J needs { Node } {
@@ -164,12 +165,51 @@ priv fn repeat_start(task: J, deadline: J) -> J needs { Node } {
 }
 
 priv fn issue(task: J, deadline: J) needs { Node } {
-    let hub = task.g(c"platform").g(c"hub")
     for shade in members_of(task) { shade.put(c"latest",task) }
     let send = if task.flag(c"selected") { "fetch_scenes" } else { "send_shade" }
     task.set_time(c"started",task.now())
-    let operation = enqueue(hub,task.cb(send),deadline,true)
-    operation.send(c"then",[task.cb("accepted"),task.cb("unconfirmed")])
+    dispatch_command(task,send,deadline)
+}
+
+// The hub moves one blind at a time. Allow for the commands ahead of this one,
+// or the last blinds of a large group would expire without being sent.
+priv fn dispatch_command(task: J, event: str, deadline: J) needs { Node } {
+    let hub = task.g(c"platform").g(c"hub")
+    let ahead: i64 = if hub.g(c"active").flag(c"command") { 1 } else { 0 }
+    for job in hub.g(c"jobs").list() { if job.flag(c"command") { ahead = ahead + 1 } }
+    let op = task.cb(event)
+    task.put(c"op",op)
+    if ahead > 0 { answer_by(task,deadline) }
+    let limit = task.time(deadline.long() + ahead * Timings {}.turn.to_i64())
+    enqueue(hub,op,limit,true).send(c"then",[task.cb("accepted"),task.cb("unconfirmed")])
+}
+
+priv fn answer_by(task: J, deadline: J) needs { Node } {
+    if !task.flag(c"clocks") { task.put(c"clocks",task.arr()) }
+    let remaining = std.num.max(0,deadline.long() - task.now())
+    task.g(c"clocks").send(c"push",[task.later("answer",remaining.to_i32())])
+}
+
+// HomeKit stops waiting after nine seconds. While the hub is acknowledging
+// commands, accept a press that is still in the queue and check it afterwards.
+// If the hub is silent, report the failure and never send the press later.
+priv fn answer(task: J) needs { Node } {
+    if task.flag(c"done") { return }
+    let p = task.g(c"platform")
+    let hub = p.g(c"hub")
+    if hub.g(c"lastCommand").long() >= task.g(c"started").long() {
+        task.set_b(c"answered",true)
+        for writer in task.g(c"writers").list() { writer.send(c"resolve",[]) }
+        return
+    }
+    for job in hub.g(c"jobs").list() {
+        if job.g(c"op").same(task.g(c"op")) {
+            job.g(c"timer").cancel()
+            expire(job)
+            return
+        }
+    }
+    for writer in task.g(c"writers").list() { writer.send(c"reject",[failure(p,true)]) }
 }
 
 priv fn transmit_scene(task: J, latest: J) -> J needs { Node } {
@@ -232,6 +272,9 @@ priv fn complete(task: J, ok: bool, err: J) needs { Node } {
     let p = task.g(c"platform")
     // An expired press never began. Later presses must not join it.
     task.set_b(c"begun",true)
+    task.set_b(c"done",true)
+    for clock in task.g(c"clocks").list() { clock.cancel() }
+    if ok && task.flag(c"targets") { p.g(c"hub").set_time(c"lastCommand",p.now()) }
     let owner = task.g(c"owner")
     if owner.has() && owner.g(c"running").same(task) {
         owner.put(c"running", p.none())
@@ -259,6 +302,12 @@ priv fn complete(task: J, ok: bool, err: J) needs { Node } {
             let repeat = context(p)
             for key in [c"owner",c"paired",c"id",c"selected",c"move"] { repeat.put(key,task.g(key)) }
             repeat_command(repeat,task)
+        }
+        publish_all(p)
+    } else if !ok && task.flag(c"answered") && !p.flag(c"stopped") {
+        // HomeKit already shows a target that was never sent. Read the blinds.
+        for shade in members_of(task) {
+            if shade.g(c"latest").same(task) { verify_target(p,Target { id:shade.id(c"id"),axes:[] },false) }
         }
         publish_all(p)
     }

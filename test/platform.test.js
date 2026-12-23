@@ -461,8 +461,8 @@ test('stale or invalid pairing never retires working buttons prematurely', async
   assert.equal(commands().length, 0);
 });
 
-async function until(check) {
-  const deadline = Date.now() + 2000;
+async function until(check, limit = 2000) {
+  const deadline = Date.now() + limit;
   while (!check()) {
     assert.ok(Date.now() < deadline, 'Expected mock hub activity did not occur');
     await wait(5);
@@ -1234,4 +1234,81 @@ test('startup lists the IDs needed to pair two scenes', async t => {
   assert.ok(lines.includes('Shade 11: Blind 11'));
   assert.ok(lines.includes('Scene 1: Close Blinds'));
   assert.ok(lines.includes('Scene 2: Open Blinds'));
+});
+
+// The real hub needs about 1.6 seconds for each blind and moves one at a time,
+// so five separate commands take longer than HomeKit waits for one answer.
+function slowly(mock, delay = 1620) {
+  const answer = mock.override;
+  mock.override = async (url, send, data, ...rest) => {
+    if (data) await wait(delay);
+    return answer ? answer(url, send, data, ...rest) : false;
+  };
+}
+
+test('five separate blinds on a slow hub all move and none reports an error', async t => {
+  const { p, mock, group, commands, axis } = await setup(t);
+  slowly(mock);
+  p.verifyMs = 60000;
+  const start = Date.now();
+  await group(47);
+  assert.ok(Date.now() - start < 8500, 'HomeKit gives up after nine seconds');
+  await until(() => commands().length === 5 && !p.hub.active);
+  assert.deepEqual(raws(commands()), ids.map(() => 30801));
+  assert.deepEqual(ids.map(id => axis(id).write.value), ids.map(() => 47));
+  assert.ok(!mock.logs.some(([message]) => /timed out|unconfirmed|not sent/.test(message)));
+});
+
+test('a second press for five blinds on a slow hub reaches every blind', async t => {
+  const { p, mock, group, axis } = await setup(t);
+  const { at } = motors(mock, 10000);
+  slowly(mock);
+  p.verifyMs = 60000;
+  const first = group(30);
+  await wait(4000);
+  await Promise.all([first, group(90)]);
+  await until(() => !p.hub.active && !p.hub.jobs.length, 20000);
+  assert.deepEqual(ids.map(id => axis(id).write.value), ids.map(() => 90));
+  await until(() => ids.every(id => at(id) === 90), 12000);
+  const sent = new Map(mock.calls.filter(c => c.method === 'PUT').map(c => [c.url, c.data.shade.positions.position1]));
+  assert.deepEqual([...sent.values()], ids.map(() => 58982));
+  assert.ok(!mock.logs.some(([message]) => /timed out|unconfirmed|not sent/.test(message)));
+});
+
+test('five separate blinds on a silent hub all fail in time and the waiting ones are never sent', async t => {
+  const { p, mock, move, commands } = await setup(t);
+  mock.override = (url, send, data) => Boolean(data);
+  const start = Date.now();
+  const results = await Promise.allSettled(ids.map(id => move(id, 47)));
+  assert.ok(Date.now() - start < 8500);
+  assert.ok(results.every(r => r.status === 'rejected' && r.reason === -70408));
+  await until(() => !p.hub.active && !p.hub.jobs.length, 10000);
+  assert.equal(commands().length, 2);
+});
+
+test('a press accepted while waiting but never sent is corrected from the blind itself', async t => {
+  const { p, mock, move, axis, commands } = await setup(t);
+  p.verifyMs = 20;
+  let release;
+  mock.override = (url, send, data) => {
+    if (data) release = () => send({ shade: { id: 11, ...data.shade } });
+    else if (url.endsWith('?refresh=true')) send({ shade: { id: 22, positions: pos(65535), timedOut: false } });
+    else return false;
+    return true;
+  };
+  const first = move(11, 47);
+  await until(() => release);
+  const second = move(22, 47);
+  await until(() => p.hub.jobs.length === 1);
+  // Reach the answer time now, as if the hub had just acknowledged a command.
+  p.hub.lastCommand = Date.now();
+  p.shades.get(22).latest.clocks[0]._onTimeout();
+  await second;
+  assert.equal(axis(22).write.value, 47);
+  // Then let the press expire before its turn comes.
+  p.hub.jobs[0].deadline = Date.now() - 1;
+  release();
+  await first;
+  await until(() => axis(22).write.value === 100);
+  assert.ok(!commands().some(c => c.url === '/api/shades/22'));
 });
