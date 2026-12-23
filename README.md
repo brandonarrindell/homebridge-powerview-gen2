@@ -4,6 +4,25 @@ Control your PowerView shades and scenes with Apple Home and Siri.
 
 Requires a PowerView Gen 2 hub on your local network. This is an unofficial plugin and is not affiliated with Hunter Douglas.
 
+## Before you start
+
+Set these up in the PowerView app first:
+
+1. Connect the hub to the same network as Homebridge.
+2. Add your shades and check that each one opens and closes from the app.
+3. Create any scenes you want in Apple Home. Each scene becomes a button.
+
+To control a room with one On/Off switch, create **two scenes for the same shades**:
+
+| Scene | Example | Shade positions |
+| --- | --- | --- |
+| Open | Open Living Room | Every shade at least partly open |
+| Close | Close Living Room | Every shade fully closed |
+
+- Include exactly the same shades in both scenes. If one is missing from either scene, the switch isn't offered.
+- Use two or more roller shades. Other shade types can't be part of a room switch.
+- Fully close every shade in the close scene. Even 1% open doesn't count as closed.
+
 ## Installation
 
 Linux x64 (glibc 2.34+) · Homebridge 2.6+ (2.x) · Node.js 26.5+ (26.x)
@@ -20,7 +39,7 @@ Roller, top-down/bottom-up, horizontal vane and vertical vane shades are support
 
 Each scene appears as a button. Under **Room switches**, you can turn an open scene and a close scene into a single On/Off switch that also shows whether any of its shades are open. Tick a group of shades, name the switch and choose its scenes.
 
-A group appears when the hub has both an open scene and a close scene for exactly the same roller shades. The open scene can use partly open positions. The close scene must close every shade.
+If a room is missing, check its scenes against [Before you start](#before-you-start), then select **Refresh**.
 
 ## How it behaves
 
