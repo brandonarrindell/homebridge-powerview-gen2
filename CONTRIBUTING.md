@@ -34,7 +34,9 @@ The settings screen follows these rules:
 - The hub moves a shade when the shade is saved in a scene. The server records each position first and returns the shade afterwards, even if the dialog closes.
 - If creating a switch fails, or the dialog closes before the switch is saved, its new scenes are deleted.
 
-One request runs at a time. Commands go ahead of position checks. A failed movement is never retried. Only an acknowledged change of target for a moving shade is sent again.
+One request runs at a time. Commands go ahead of position checks. A command that failed or was not acknowledged is never retried. An acknowledged one is sent again only for a moving shade that changed target, or once, within 90 seconds, for a roller that two direct readings show never left its place. A newer press cancels both.
+
+A shade that was not asked to move keeps its last position when it misses position checks, for up to six hours. After a command, three missed checks report a fault.
 
 ## Package
 

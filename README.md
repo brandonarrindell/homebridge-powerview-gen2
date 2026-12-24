@@ -79,4 +79,8 @@ Use two scenes with exactly the same roller shades. Each scene needs at least tw
 
 Changes you make with a remote can take up to 15 minutes to appear in Apple Home. For shades outside a room switch, this can take longer.
 
+A shade that misses a check keeps its last known position in Apple Home. It shows **No Response** if it stays silent for about six hours, or if it does not answer after being asked to move.
+
+If a roller shade did not hear a command and is still where it was, the command is sent once more. The shade can then start up to about 90 seconds late. A newer command cancels this.
+
 Each check uses power from the shade’s battery. To change the interval for room switches, open **Position checks**.

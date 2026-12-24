@@ -1312,3 +1312,110 @@ test('a press accepted while waiting but never sent is corrected from the blind 
   await until(() => axis(22).write.value === 100);
   assert.ok(!commands().some(c => c.url === '/api/shades/22'));
 });
+
+// Answers a direct check with a position, or like a blind that did not hear it.
+function radio(mock, answer) {
+  mock.override = (url, send) => {
+    if (!url.endsWith('?refresh=true')) return false;
+    const id = Number(url.match(/shades\/(\d+)/)[1]);
+    const at = answer(id);
+    send({ shade: { id, positions: pos(at ?? 0), timedOut: at === undefined } });
+    return true;
+  };
+}
+const logged = (mock, text) => mock.logs.filter(([message]) => message.includes(text)).length;
+const checkNow = shade => { shade.lastRefresh = 0; };
+
+test('an idle blind that misses checks keeps its position, the switch keeps working and it recovers', async t => {
+  const { p, mock, axis, commands } = await setup(t, pairing);
+  const shade = p.shades.get(22);
+  let answer;
+  radio(mock, id => id === 22 ? answer : 65535);
+  p.idleMs = 20;
+  checkNow(shade);
+  p.pair.refreshIfDue();
+  await until(() => shade.misses >= 3);
+  assert.equal(await axis(22).read.handleGetRequest({}), 100);
+  assert.equal(axis(22).service.getCharacteristic(p.C.StatusFault).value, 0);
+  assert.equal(await p.pair.on.handleGetRequest({}), true);
+  // The hub's own list may flag the miss, and it may show a move from its app.
+  Object.assign(mock.rows[1], { timedOut: true });
+  shade.lastRead = Date.now() - 89000;
+  await p.readShades();
+  assert.ok(Date.now() - shade.lastRead < 5000);
+  assert.equal(await axis(22).read.handleGetRequest({}), 100);
+  Object.assign(mock.rows[1], { timedOut: false, positions: pos(32768) });
+  await p.readShades();
+  assert.equal(axis(22).read.value, 50);
+  answer = 65535;
+  await until(() => !shade.pending);
+  assert.equal(axis(22).read.value, 100);
+  assert.equal(logged(mock, 'missed a position check'), 1);
+  assert.equal(logged(mock, 'answered again'), 1);
+  assert.equal(logged(mock, 'Cannot verify'), 0);
+  assert.equal(commands().length, 0);
+});
+
+test('an idle blind that stays silent for hours is reported, and a hub outage still is within minutes', async t => {
+  const { p, mock, axis } = await setup(t, pairing);
+  const shade = p.shades.get(22);
+  radio(mock, id => id === 22 ? undefined : 65535);
+  p.idleMs = 10;
+  checkNow(shade);
+  p.pair.refreshIfDue();
+  await until(() => shade.misses >= 2);
+  shade.lastRead = Date.now() - 90001;
+  await assert.rejects(axis(22).read.handleGetRequest({}), code => code === -70402);
+  await p.readShades();
+  assert.equal(await axis(22).read.handleGetRequest({}), 100);
+  shade.silentSince = Date.now() - p.patienceMs;
+  await until(() => shade.invalid);
+  assert.equal(axis(22).service.getCharacteristic(p.C.StatusFault).value, 1);
+});
+
+test('a blind that never heard its command gets it once more', async t => {
+  const { p, mock, move, axis, commands } = await setup(t);
+  p.verifyMs = 20;
+  radio(mock, () => commands().length > 1 ? 0 : 65535);
+  await move(11, 0);
+  await until(() => !p.shades.get(11).pending);
+  assert.deepEqual(raws(commands()), [0, 0]);
+  assert.equal(axis(11).read.value, 0);
+  assert.equal(logged(mock, 'did not move from 100%'), 1);
+  assert.equal(logged(mock, 'did not reach'), 0);
+});
+
+test('a blind missed by a scene is sent alone, and one that never moves is reported after one repeat', async t => {
+  const { p, mock, group, axis, commands } = await setup(t);
+  p.verifyMs = 20;
+  radio(mock, id => id === 22 ? 65535 : 0);
+  await group();
+  await until(() => ids.every(id => !p.shades.get(id).pending));
+  await wait(100);
+  assert.deepEqual(commands().map(c => c.url), [sceneUrl + 1, '/api/shades/22']);
+  assert.equal(axis(22).read.value, 100);
+  assert.equal(logged(mock, 'did not reach'), 1);
+});
+
+test('a missed command is not repeated after a newer press, too much time or an unknown start', async t => {
+  const { p, mock, move, commands } = await setup(t);
+  p.verifyMs = 60;
+  radio(mock, () => 65535);
+  // Too late.
+  await move(11, 0);
+  p.shades.get(11).pending.origin.started = Date.now() - 90001;
+  await until(() => !p.shades.get(11).pending);
+  assert.equal(commands().length, 1);
+  // The position before the command was not known.
+  p.shades.get(22).uncertain = true;
+  await move(22, 0);
+  await until(() => !p.shades.get(22).pending);
+  assert.equal(commands().length, 2);
+  // Replaced by a press that asks for where the blind already is.
+  p.verifyMs = 400;
+  await move(33, 0);
+  await move(33, 100);
+  await until(() => !p.shades.get(33).pending);
+  await wait(50);
+  assert.equal(raws(commands().filter(c => c.url.endsWith('/33'))).filter(raw => raw === 0).length, 1);
+});

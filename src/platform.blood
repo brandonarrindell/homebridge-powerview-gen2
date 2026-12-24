@@ -70,6 +70,8 @@ priv fn construct(p: J, log: J, config: J, api: J) -> J needs { Node } {
     p.set_n(c"verifyMs", t.verify)
     p.set_n(c"retryMs", t.retry)
     p.set_n(c"settleMs", t.settle)
+    p.set_n(c"idleMs", t.idle)
+    p.set_n(c"patienceMs", t.patience)
     let minutes = config.g(c"radioRefreshMinutes")
     let interval: i32 = std.json.decode<i32>(minutes.json()) ?? 15
     p.set_n(c"radioMinutes", if interval >= 0 && interval <= 1440 { interval } else { 15 })

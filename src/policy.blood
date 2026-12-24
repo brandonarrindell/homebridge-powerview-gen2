@@ -1,6 +1,6 @@
 namespace powerview
 
-@derive(std.Json, Copy)
+@derive(std.Json)
 priv struct Timings {
     write: i32 = 7500,
     turn: i32 = 2000,
@@ -11,6 +11,9 @@ priv struct Timings {
     verify: i32 = 25000,
     retry: i32 = 1000,
     settle: i32 = 5000,
+    idle: i32 = 30000,
+    patience: i32 = 21600000,
+    resend: i32 = 90000,
     poll: i32 = 30000,
     discovery: i32 = 300000,
     list_timeout: i32 = 10000,
@@ -55,6 +58,17 @@ priv fn retry(attempt: Attempt) -> Retry {
         _ => 300000,
     }
     Retry { delay, invalidate: failed > 0, next: std.num.min(10,failed + 1) }
+}
+
+/// An idle blind that misses a check is probably where it was. Ask again after
+/// 30 seconds, 2 minutes and 5 minutes, then at the usual 15 minute interval.
+priv fn idle_steps(misses: i32) -> i32 {
+    match misses {
+        0 => 1,
+        1 => 4,
+        2 => 10,
+        _ => 30,
+    }
 }
 
 @derive(std.Json, Copy)

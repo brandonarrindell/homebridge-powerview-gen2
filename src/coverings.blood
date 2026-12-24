@@ -231,6 +231,11 @@ priv fn inventory_ready(p: J, rows: J) needs { Node } {
         }
         let shade = p.g(c"shades").lookup(id)
         shade.set_b(c"present",true)
+        if shade.g(c"pending").flag(c"idle") {
+            // Follow changes the hub knows about. Otherwise keep the position.
+            if !bulk_read(shade,row) { change_clock(shade,c"readAt",shade.time(shade.now())) }
+            continue
+        }
         if shade.flag(c"pending") { continue }
         let verify = shade.flag(c"checkLegacy")
         shade.set_b(c"checkLegacy",false)
@@ -266,7 +271,7 @@ priv fn schedule(shade: J, delay: i32, expected: J, attempt: i32) needs { Node }
     pending.set_n(c"attempt",attempt)
     if expected.has() {
         pending.put(c"values",expected.g(c"values"))
-        for key in [c"target",c"origin",c"resend",c"last",c"looks"] { pending.put(key,expected.g(key)) }
+        for key in [c"target",c"origin",c"resend",c"from",c"move",c"last",c"looks"] { pending.put(key,expected.g(key)) }
     }
     shade.put(c"pending",pending)
     shade.put(c"timer",pending.later("radio_due",delay))
@@ -318,7 +323,8 @@ priv fn still_moving(task: J, result: Report) -> bool needs { Node } {
     let looks = task.int(c"looks")
     let look = Look { value,last:if last.kind() == 3 { .Some(last.num()) } else { .None },looks }
     let moving = travelling(look)
-    if !moving && !task.flag(c"resend") { return false }
+    let missed = !moving && !task.flag(c"resend") && never_left(task,value)
+    if !moving && !task.flag(c"resend") && !missed { return false }
     update_value(shade.g(c"lift").g(c"read"),value)
     let now = shade.time(shade.now())
     change_clock(shade,c"readAt",now)
@@ -327,18 +333,20 @@ priv fn still_moving(task: J, result: Report) -> bool needs { Node } {
     availability(shade,true)
     radio_fault(shade,false)
     let next = p.obj()
-    for key in [c"values",c"target",c"origin",c"resend"] { next.put(key,task.g(key)) }
+    for key in [c"values",c"target",c"origin",c"resend",c"from",c"move"] { next.put(key,task.g(key)) }
     if moving {
         next.set_n(c"last",value)
         next.set_n(c"looks",looks + 1)
         schedule(shade,p.int(c"settleMs"),next,0)
     } else {
-        // It stopped short after changing direction. Send its target once more.
-        let command = task.g(c"resend")
-        next.put(c"resend",p.none())
+        // It stopped short after changing direction, or never heard the first
+        // command. Send its target once more.
+        let command = task.g(if missed { c"move" } else { c"resend" })
+        for key in [c"resend",c"from"] { next.put(key,p.none()) }
         schedule(shade,p.int(c"verifyMs"),next,0)
         let id = shade.id(c"id")
-        info_log(p,"Shade $id stopped at $value%. Sending its target again")
+        if missed { info_log(p,"Shade $id did not move from $value%. Sending its target again") }
+        else { info_log(p,"Shade $id stopped at $value%. Sending its target again") }
         let again = context(p)
         again.set_id(c"id",id)
         again.put(c"move",command)
@@ -347,6 +355,44 @@ priv fn still_moving(task: J, result: Report) -> bool needs { Node } {
     }
     publish_all(p)
     true
+}
+
+// Two direct readings agree that the blind is where it was before the command.
+// Too late, a repeat would be a surprise.
+priv fn never_left(task: J, value: i32) -> bool needs { Node } {
+    let from = task.g(c"from")
+    if from.kind() != 3 || value > from.num() + 1 || value < from.num() - 1 { return false }
+    task.now() - task.g(c"origin").g(c"started").long() <= Timings {}.resend.to_i64()
+}
+
+// A miss says nothing about the position of a blind that was not asked to move.
+// Keep its last position until it has been silent for hours.
+priv fn wait_for_idle(task: J) -> bool needs { Node } {
+    let shade = task.g(c"shade")
+    let p = task.g(c"platform")
+    if task.flag(c"values") || shade.flag(c"uncertain") || shade.flag(c"invalid") { return false }
+    let id = shade.id(c"id")
+    if !shade.flag(c"silentSince") {
+        shade.set_time(c"silentSince",shade.now())
+        shade.set_n(c"misses",0)
+        info_log(p,"Shade $id missed a position check. Keeping its last position")
+    }
+    if shade.now() - shade.g(c"silentSince").long() >= p.g(c"patienceMs").long() { return false }
+    let misses = shade.int(c"misses")
+    shade.set_n(c"misses",misses + 1)
+    schedule(shade,p.int(c"idleMs") * idle_steps(misses),p.none(),0)
+    shade.g(c"pending").set_b(c"idle",true)
+    change_clock(shade,c"readAt",shade.time(shade.now()))
+    publish_all(p)
+    true
+}
+
+priv fn heard(shade: J) needs { Node } {
+    if !shade.flag(c"silentSince") { return }
+    let id = shade.id(c"id")
+    let minutes = (shade.now() - shade.g(c"silentSince").long() + 30000) / 60000
+    shade.put(c"silentSince",shade.none())
+    info_log(shade.g(c"platform"),"Shade $id answered again after $minutes min")
 }
 
 priv fn current_read(task: J) -> bool needs { Node } {
@@ -390,6 +436,7 @@ priv fn radio_ready(task: J, reply: J) needs { Node } {
     let expected = std.json.decode<Vec<HomeAxis>>(task.g(c"values").text()) ?? []
     if read_reply(reply,id,true,[]) is .Some(axes) {
         if report(Sample { model:shade.int(c"model"),axes,complete:true,expected }) is .Some(r) {
+            heard(shade)
             if still_moving(task,r) { return }
             apply_values(shade,r,true)
             radio_fault(shade,false)
@@ -408,6 +455,7 @@ priv fn radio_failed(task: J) needs { Node } {
     let shade = task.g(c"shade")
     let p = task.g(c"platform")
     let id = shade.id(c"id")
+    if wait_for_idle(task) { return }
     let attempt = task.int(c"attempt")
     let next = retry(Attempt { count:attempt.to_u32(),moved:task.flag(c"values") })
     if !next.invalidate {
